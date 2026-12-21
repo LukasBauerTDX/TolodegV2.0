@@ -1,0 +1,45 @@
+{
+  "name": "moonswap",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "new-program-id": "bash scripts/new-program-id.sh",
+    "build:program": "cargo build-sbf",
+    "build:idl": "anchor idl build -p moonswap -o app/src/idl/moonswap.json -t app/src/idl/moonswap.ts && rm -f app/src/idl/moonswap_errors.ts",
+    "test:program": "cargo test",
+    "test:client": "tsx --test app/src/lib/*.test.ts",
+    "localnet": "bash scripts/localnet.sh",
+    "setup": "tsx scripts/setup.ts",
+    "admin": "tsx scripts/admin.ts",
+    "test:e2e": "tsx scripts/e2e.ts",
+    "dev": "vite app",
+    "build": "tsc --noEmit && vite build app",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anchor-lang/core": "^1.2.2",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/spl-token-metadata": "^0.1.6",
+    "@solana/wallet-adapter-base": "^0.9.28",
+    "@solana/wallet-adapter-react": "^0.15.40",
+    "@solana/wallet-adapter-react-ui": "^0.9.40",
+    "@solana/wallet-adapter-unsafe-burner": "^0.1.13",
+    "@solana/web3.js": "^1.99.0",
+    "bn.js": "^5.2.5",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/bn.js": "^5.2.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.0",
+    "vite": "^8.4.5",
+    "vite-plugin-node-polyfills": "^0.28.0"
+  }
+}

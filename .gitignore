@@ -1,0 +1,9 @@
+target/
+node_modules/
+dist/
+test-ledger/
+.anchor/
+*.log
+*-keypair.json
+.env.local
+deployments/

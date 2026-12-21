@@ -1,0 +1,14 @@
+[toolchain]
+anchor_version = "1.2.2"
+solana_version = "4.5.1"
+package_manager = "npm"
+
+[programs.localnet]
+moonswap = "EGGtDwQGuB6KnJT4sDst7yxPNB89yA1t3jBwTMcBpQNF"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test"

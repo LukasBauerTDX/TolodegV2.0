@@ -1,132 +1,154 @@
 # MoonSwap (MSW)
 
-Dezentrale Börse für Solana nach dem Vorbild von Uniswap v2, mit Trading-Oberfläche: Kerzencharts,
-Limit- und Stop-Orders, Long/Short mit Hebel. Die Handelsgebühr wird in SOL bezahlt und kommt
-**im vollen Gegenwert in MSW zurück**, in derselben Transaktion.
+A decentralized exchange for Solana modelled on Uniswap v2, with a trading terminal (candlestick
+charts, limit and stop orders, leveraged long and short), MSW staking and a social feed. The
+trading fee is paid in SOL and comes back **at its full value in MSW** within the same transaction.
 
-> **Nicht auditiert.** Vor einem Start mit echtem Geld gehören ein externes Audit und eine
-> rechtliche Prüfung dazu. Gehebelter Handel kann in der EU als Finanzinstrument gelten und eine
-> Erlaubnis brauchen (MiFID II, in Deutschland BaFin), dazu kommt MiCA für den Token.
+> **Not audited.** Before a launch with real money you need an external audit and legal advice.
+> Leveraged trading can count as a financial instrument in the EU and require a licence (MiFID II,
+> in Germany BaFin), and MiCA applies to the token.
 
-## Funktionen
+## Features
 
 | | |
 | --- | --- |
-| Pools | `x · y = k`, jeder kann einen Token gegen SOL listen |
-| Gebühr | 0,30 % je Trade, immer in SOL: 0,25 % an die Einzahler, 0,05 % an die Treasury |
-| Erstattung | die ganze Handelsgebühr in MSW, in freigeschalteten Märkten |
-| Orders | Markt, Limit, Stop; Tausch Token → Token läuft über SOL |
-| Margin | Long und Short bis 5×, Take-Profit, Stop-Loss, Liquidation |
-| Verleihen | Einzahler finanzieren die Margin-Positionen und erhalten Zinsen |
-| Wallets | Phantom, Solflare und alle anderen mit Wallet-Standard. Die App hat keine eigene Wallet und verwahrt keine Schlüssel |
+| Pools | `x · y = k`; anyone can list a token against SOL |
+| Fee | 0.30% per trade, always in SOL: 0.25% to liquidity providers, 0.05% protocol fee |
+| Refund | the whole trading fee in MSW, in enabled markets |
+| Orders | market, limit, stop; token → token swaps go through SOL |
+| Margin | long and short up to 5×, take profit, stop loss, liquidation |
+| Lending | depositors fund margin positions and earn interest |
+| Staking | MSW stakers earn half of the protocol fees in SOL |
+| Social | a profile per wallet, posts, replies, likes, follows, sharing of verified trades |
+| Wallets | Phantom, Solflare and every other Wallet Standard wallet. The app has no wallet of its own and never holds keys |
 
-## Aufbau
+## Structure
 
-- `programs/moonswap` – On-Chain-Programm (Rust, Anchor) und Tests
-- `app` – Web-App (React); `app/src/lib/moonswap.ts` ist der TypeScript-Client
-- `services/indexer.ts` – liest alle Trades aus der Blockchain und liefert Kerzen, Trades und
-  24-h-Werte. Ohne ihn fehlen die Charts, der Handel geht trotzdem
-- `services/keeper.ts` – führt Orders, Take-Profit, Stop-Loss und Liquidationen aus
-- `scripts` – Start, Verwaltung, Demo-Markt, End-to-End-Test
+- `programs/moonswap` – on-chain program (Rust, Anchor) and its tests
+- `app` – web app (React); `app/src/lib/moonswap.ts` is the TypeScript client
+- `services/api.ts` – reads all trades from the blockchain and serves price history, profiles and
+  posts. Without it there are no charts and no social area, but trading still works
+- `services/keeper.ts` – executes orders, take profit, stop loss and liquidations, and passes
+  protocol fees on to stakers and treasury
+- `scripts` – setup, administration, demo markets, end-to-end test
 
-**Ein Keeper muss laufen**, sonst wird keine Limit-Order ausgeführt und keine Position
-liquidiert. Ein Solana-Programm kann nicht von selbst aktiv werden. Jeder darf einen betreiben und
-bekommt pro Ausführung 0,0002 SOL, bei Liquidationen zusätzlich 1 % der Positionsgröße.
+**A keeper has to be running**, otherwise no limit order fills and no position is liquidated: a
+Solana program cannot act on its own. Anyone may run one and earns 0.0002 SOL per execution, plus
+1% of the position size for liquidations.
 
-## Lokal starten
+## Run locally
 
-Voraussetzungen: Rust, Node ab 22.13, [Solana CLI 4.5](https://docs.anza.xyz/cli/install),
-`cargo install cargo-build-sbf --locked` und `cargo install anchor-cli --version 1.2.2 --locked`.
+You need Rust, Node 22.13 or later, [Solana CLI 4.5](https://docs.anza.xyz/cli/install),
+`cargo install cargo-build-sbf --locked` and `cargo install anchor-cli --version 1.2.2 --locked`.
 
 ```bash
 npm install
 npm run build:program
-npm run localnet                  # Terminal 1: lokale Blockchain mit MoonSwap
-POOL_SOL=10000 npm run setup      # Terminal 2: MSW, Vorrat, MSW/SOL-Pool
-npm run indexer                   # Terminal 2
-npm run keeper                    # Terminal 3
-npm run demo                      # Terminal 4: zwei Demo-Token mit Zufallshandel
+npm run localnet                  # terminal 1: local blockchain with MoonSwap
+POOL_SOL=10000 npm run setup      # terminal 2: MSW, refund reserve, MSW/SOL pool, staking
+npm run api                       # terminal 2
+npm run keeper                    # terminal 3
+npm run demo                      # terminal 4: two demo tokens traded at random
 VITE_RPC_URL=http://127.0.0.1:8899 VITE_API_URL=http://127.0.0.1:8787 npm run dev
 ```
 
-Auf dem lokalen Netz gibt es in der App Test-SOL auf Knopfdruck. Phantom unterschreibt die
-Transaktionen, gesendet werden sie über die Verbindung der App. Phantom kann dabei warnen, weil
-es das lokale Netz nicht kennt.
+On the local network the app has a button for test SOL. Phantom signs the transactions and the app
+sends them through its own connection. Phantom may show a warning because it does not know the
+local network.
 
 Tests:
 
 ```bash
-npm run build:program && npm run test:program   # Programm im simulierten Solana
-npm run test:client                             # Berechnungen im Client
-npm run test:e2e                                # Client, Keeper und Indexer am lokalen Netz
+npm run build:program && npm run test:program   # program in a simulated Solana
+npm run test:client                             # calculations in the client
+npm run test:api                                # sign-in, profiles, posts, shared trades
+npm run test:e2e                                # client, keeper and API on the local network
 ```
 
-## Auf Devnet / Mainnet bringen
+## Launch on devnet or mainnet
 
 ```bash
-npm run new-program-id      # einmalig: eigene Programmadresse. Den Schlüssel
-                            # target/deploy/moonswap-keypair.json sicher aufbewahren!
+npm run new-program-id      # once: your own program address. Keep the key
+                            # target/deploy/moonswap-keypair.json safe!
 solana program deploy target/deploy/moonswap.so \
   --program-id target/deploy/moonswap-keypair.json --url devnet
 RPC_URL=https://api.devnet.solana.com npm run setup
-VITE_RPC_URL=… VITE_API_URL=https://<dein-indexer> npm run build    # Ergebnis: app/dist
+VITE_RPC_URL=… VITE_API_URL=https://<your-api> npm run build    # result: app/dist
 ```
 
-`setup` muss mit der Wallet laufen, die das Programm deployt hat, und verlangt auf Mainnet
-`npm run setup -- --mainnet`; `keeper` und `admin` ebenso. Einstellbar per Umgebungsvariable:
+`setup` has to run with the wallet that deployed the program. On mainnet it requires
+`npm run setup -- --mainnet`, and so do `keeper` and `admin`. Environment variables:
 
-- `setup`: `WALLET`, `TREASURY`, `MSW_SUPPLY` (1 Mrd.), `MSW_REFUNDS` (600 Mio. Vorrat), `POOL_MSW`
-  (10 Mio.) und `POOL_SOL` (10) legen den Startkurs fest, `DAILY_REFUND_CAP` (1 Mio.),
-  `MSW_METADATA_URI`
-- `indexer`: `RPC_URL`, `PORT` (8787), `DB` · `keeper`: `RPC_URL`, `WALLET` mit etwas SOL
+- `setup`: `WALLET`, `TREASURY`, `MSW_SUPPLY` (1 billion), `MSW_REFUNDS` (600 million reserve),
+  `POOL_MSW` (10 million) and `POOL_SOL` (10), which set the starting price, `DAILY_REFUND_CAP`
+  (1 million), `MSW_METADATA_URI`
+- `api`: `RPC_URL`, `PORT` (8787), `DB`, `APP_ORIGIN` (**required in production**: address of the
+  app, e.g. `https://moonswap.example`; sign-in is only offered to it), `MODERATORS` (wallet
+  addresses, comma separated), `TRUST_PROXY=1` behind a reverse proxy
+- `keeper`: `RPC_URL`, `WALLET` with some SOL
 
-App, Indexer und Keeper fragen den RPC-Server alle paar Sekunden ab. Die öffentlichen Server
-bremsen das aus, für den Betrieb braucht es einen eigenen RPC-Anbieter.
+Serve the API through a reverse proxy with HTTPS. App, API and keeper query the RPC server every
+few seconds. Public servers throttle that, so production needs an RPC provider of your own.
 
-Märkte freischalten (`npm run admin` zeigt alle Befehle):
+Enable markets (`npm run admin` lists all commands):
 
 ```bash
-npm run admin -- market <mint> refund    # Erstattung in MSW
-npm run admin -- market <mint> margin    # Erstattung und Margin-Handel
+npm run admin -- market <mint> refund    # refunds in MSW
+npm run admin -- market <mint> margin    # refunds and margin trading
 ```
 
-## Regeln im Detail
+## Rules in detail
 
-**Erstattung.** Gebühr in SOL ÷ MSW-Kurs, aus einem Vorrat, den nur das Programm bewegen kann. Als
-Kurs gilt der höhere Wert aus aktuellem Kurs und 10-Minuten-Durchschnitt; den MSW-Kurs kurz zu
-drücken bringt also nichts. Die Solana-Netzwerkgebühr wird nicht erstattet. Ist das Tageslimit
-oder der Vorrat erschöpft, geht der Handel ohne Erstattung weiter. MSW hat eine feste Menge, der
-Vorrat ist endlich.
+**Refund.** Fee in SOL ÷ MSW price, paid from a reserve only the program can move. The price is the
+higher of the current price and its 10-minute average, so briefly pushing the MSW price down gains
+nothing. Solana's network fee is not refunded. When the daily limit or the reserve is used up,
+trading continues without refunds. MSW has a fixed supply, so the reserve is finite.
 
-**Limit- und Stop-Orders.** Der Einsatz liegt bis zur Ausführung im Programm; Stornieren geht
-jederzeit. Orders werden ganz oder gar nicht ausgeführt, nie schlechter als zum Limit-Preis
-(Gebühr eingerechnet). Stops reagieren auf den 60-Sekunden-Durchschnitt, nicht auf einzelne
-Ausschläge. Fällt der Kurs unter den Limit-Preis eines Stops, bleibt die Order liegen.
+**Limit and stop orders.** The program holds the amount until the order fills; you can cancel at any
+time. Orders fill completely or not at all, never worse than the limit price (fee included). Stops
+react to the 60-second average rather than to single spikes. If the price falls below the limit
+price of a stop, the order stays open.
 
-**Margin.** Longs leihen SOL und kaufen den Token, Shorts leihen den Token und verkaufen ihn, beides
-im echten Pool. Der Verlust ist auf die Sicherheit der Position begrenzt. Pro Markt und Richtung
-sind höchstens 10 % der Pool-Reserve leihbar. Unter 8 % Eigenanteil wird liquidiert, sofern
-aktueller Kurs *und* 60-Sekunden-Durchschnitt darunter liegen und höchstens 5 % auseinander sind.
-Leihzins: 5 % p. a. plus bis zu 45 % je nach Auslastung.
+**Margin.** Longs borrow SOL and buy the token, shorts borrow the token and sell it, both in the
+real pool. The loss is limited to the collateral of the position. At most 10% of the pool reserve
+can be borrowed per market and direction. Positions with less than 8% equity are liquidated,
+provided that the current price *and* the 60-second average are below that and at most 5% apart.
+Borrow rate: 5% a year plus up to 45% depending on utilization.
 
-## Risiken für Betreiber
+**Staking.** Half of the protocol fee (`stakerShareBps`) goes to MSW stakers in SOL, the rest to
+the treasury. Collected fees are paid out evenly over seven days, so staking just for the moment of
+a payout earns nothing. There is no lock-up. While nobody stakes, rewards wait.
 
-- **Wash-Trading.** Hin- und Herhandeln bringt einem normalen Trader nichts: Die Erstattung
-  gleicht höchstens die Gebühr aus. Wer aber den größten Teil eines Pools selbst besitzt, erhält
-  die 0,25 % LP-Gebühr zurück *und* die Erstattung. Deshalb nur Pools mit breit verteilter
-  Liquidität freischalten; das Tageslimit begrenzt den Schaden.
-- **Verkaufsdruck.** Jede erstattete Gebühr bringt neue MSW in Umlauf. Die Treasury nimmt nur ein
-  Sechstel der Gebühr ein und kann damit nicht alle erstatteten MSW zurückkaufen.
-- **Verleiher tragen Ausfälle.** Fällt der Kurs schneller, als liquidiert werden kann, oder ziehen
-  Einzahler Liquidität ab, reicht der Erlös womöglich nicht. Alle Märkte teilen sich denselben
-  SOL-Leihtopf, ein schlechter Markt trifft also alle. Margin nur für tiefe, geprüfte Pools
-  freischalten, denn bei dünnen Pools lässt sich auch der Durchschnitt manipulieren.
-- **Admin.** Kann Gebühren (zusammen höchstens 5 %), Limits und Freischaltungen ändern, aber weder
-  Pools noch Leihtöpfe noch den Vorrat leeren und das Abheben nicht sperren. Eine höhere
-  Mindestsicherheit kann offene Positionen allerdings liquidierbar machen.
-- **Upgrade-Berechtigung.** Wer sie besitzt, kann den Code austauschen und damit alles. Vor dem
-  Start auf eine Multisig übertragen oder abgeben, ebenso Admin (`npm run admin -- propose …`, dann
-  `accept`) und Treasury.
-- **Token.** Token-2022-Mints mit Transfer-Gebühr, Transfer-Hook, Permanent Delegate o. Ä. werden
-  abgelehnt. Jeder kann einen Token mit beliebigem Namen anlegen, die App zeigt deshalb immer den
-  Anfang der Mint-Adresse.
+**Profiles and posts.** Signing in means signing a text message with the wallet; it costs nothing
+and cannot move funds. Profiles and posts are stored in the API's database, not on the blockchain.
+A shared trade carries figures the server computes from on-chain data, and everyone can share only
+their own. For spot trades the profit is measured against the average price paid on MoonSwap,
+including fees but without refunds.
+
+## Risks for operators
+
+- **Wash trading.** Trading back and forth gains a normal trader nothing: the refund at most
+  offsets the fee. Someone who owns most of a pool, however, gets the 0.25% LP fee back *and* the
+  refund; staking a large share of all MSW adds to that. Only enable pools with widely
+  distributed liquidity; the daily limit caps the damage.
+- **Selling pressure.** Every refunded fee puts new MSW into circulation. The protocol only takes
+  in a sixth of the fee and cannot buy back all refunded MSW with it.
+- **Lenders carry losses.** If the price falls faster than positions can be liquidated, or
+  liquidity is withdrawn, the proceeds may not be enough. All markets share the same SOL lending
+  pool, so one bad market affects everyone. Only enable margin for deep, vetted pools: in thin
+  pools even the average can be manipulated.
+- **Admin.** Can change fees (at most 5% in total), the stakers' share, limits and enabled markets,
+  but cannot empty pools, lending pools, stakes or the refund reserve, nor block withdrawals.
+  Raising the maintenance margin can make open positions liquidatable, though.
+- **Upgrade authority.** Whoever holds it can replace the code and thus everything. Move it to a
+  multisig or give it up before launch, likewise the admin role (`npm run admin -- propose …`, then
+  `accept`) and the treasury.
+- **Tokens.** Token-2022 mints with transfer fee, transfer hook, permanent delegate and the like are
+  rejected. Anyone can create a token with any name, which is why the app always shows the start of
+  the mint address.
+- **User content.** You host what users write and are responsible for it (in the EU: Digital
+  Services Act, GDPR). Wallets listed in `MODERATORS` see reported posts and can remove any post.
+  Users can delete their posts and their whole profile. You still have to add an imprint, terms
+  and a privacy policy.
+- **Backups.** Trades can be read from the blockchain again, profiles and posts cannot. Back up the
+  database, for example with `sqlite3 moonswap-….db ".backup copy.db"`.

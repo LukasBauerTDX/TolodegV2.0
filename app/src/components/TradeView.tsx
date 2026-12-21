@@ -1,9 +1,10 @@
 import { useWallet } from "@solana/wallet-adapter-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fetchStats } from "../lib/api.ts";
 import { compact, editablePrice, formatPrice, percent } from "../lib/format.ts";
 import { priceToNumber, spotPrice } from "../lib/math.ts";
 import { SOL, reservesOf, viewPosition } from "../lib/moonswap.ts";
+import { go } from "../lib/route.ts";
 import { useRemote, type Exchange } from "../lib/useMoonSwap.ts";
 import { AccountPanel } from "./AccountPanel.tsx";
 import { Chart, type Marker } from "./Chart.tsx";
@@ -11,16 +12,23 @@ import { MarketDepth, limitPrice } from "./OrderBook.tsx";
 import { OrderForm } from "./OrderForm.tsx";
 import { tokenLabel } from "./ui.tsx";
 
-export function TradeView({ exchange }: { exchange: Exchange }) {
+/** Mint of the market shown last, for returning from another page. */
+let lastMarket: string | undefined;
+
+export function TradeView({ exchange, route }: { exchange: Exchange; route: string[] }) {
   const { publicKey } = useWallet();
   const { pools, config } = exchange;
-  const [selected, setSelected] = useState<string | null>(null);
+  const selected = route[1] ?? lastMarket;
   const [price, setPrice] = useState("");
   const { data: stats } = useRemote(fetchStats, 10_000);
 
   const traded = pools.filter((p) => !p.state.reserveSol.isZero());
-  const pool = traded.find((p) => p.address.toBase58() === selected) ?? traded[0];
-  if (!pool) return <p className="notice">Noch keine Märkte vorhanden.</p>;
+  const pool = traded.find((p) => p.state.tokenMint.toBase58() === selected) ?? traded[0];
+  const mint = pool?.state.tokenMint.toBase58();
+  useEffect(() => {
+    lastMarket = mint;
+  }, [mint]);
+  if (!pool) return <p className="notice">No markets yet.</p>;
   const token = exchange.tokenOf(pool);
   const address = pool.address.toBase58();
   const reserves = reservesOf(pool);
@@ -37,7 +45,7 @@ export function TradeView({ exchange }: { exchange: Exchange }) {
     const stop = BigInt(order.state.stopPrice.toString());
     markers.push({
       price: number(stop || limitPrice(order)),
-      label: `${stop ? "Stop" : "Limit"} ${order.state.isBuy ? "Kauf" : "Verkauf"}`,
+      label: `${stop ? "Stop" : "Limit"} ${order.state.isBuy ? "buy" : "sell"}`,
     });
   }
   for (const position of exchange.positions) {
@@ -53,25 +61,25 @@ export function TradeView({ exchange }: { exchange: Exchange }) {
   }
 
   const facts: [string, string][] = [
-    ["24 h Hoch", day ? formatPrice(Math.max(day.high * scale, spot)) : "–"],
-    ["24 h Tief", day ? formatPrice(Math.min(day.low * scale, spot)) : "–"],
-    ["24 h Volumen", day ? `${compact(day.volume / 1e9)} SOL` : "–"],
-    ["Liquidität", `${compact((Number(reserves.sol) * 2) / 1e9)} SOL`],
-    ["Gebühr", pool.state.refundsEnabled ? "zurück in MSW" : "ohne Erstattung"],
+    ["24h high", day ? formatPrice(Math.max(day.high * scale, spot)) : "–"],
+    ["24h low", day ? formatPrice(Math.min(day.low * scale, spot)) : "–"],
+    ["24h volume", day ? `${compact(day.volume / 1e9)} SOL` : "–"],
+    ["Liquidity", `${compact((Number(reserves.sol) * 2) / 1e9)} SOL`],
+    ["Fee", pool.state.refundsEnabled ? "back in MSW" : "no refund"],
   ];
   return (
     <div className="terminal">
-      <section className="panel strip" aria-label="Markt">
+      <section className="panel strip" aria-label="Market">
         <select
-          aria-label="Markt wählen"
-          value={address}
+          aria-label="Select market"
+          value={mint}
           onChange={(e) => {
-            setSelected(e.target.value);
+            go(`trade/${e.target.value}`);
             setPrice("");
           }}
         >
           {traded.map((p) => (
-            <option key={p.address.toBase58()} value={p.address.toBase58()}>
+            <option key={p.address.toBase58()} value={p.state.tokenMint.toBase58()}>
               {tokenLabel(exchange.tokenOf(p)).replace(/^\S+/, "$&/SOL")}
             </option>
           ))}

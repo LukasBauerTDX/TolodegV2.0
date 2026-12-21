@@ -13,6 +13,8 @@ import {
   type Order,
   type Pool,
   type Position,
+  type StakeAccount,
+  type StakePool,
   type Token,
 } from "./moonswap.ts";
 
@@ -27,6 +29,9 @@ export interface Exchange {
   orders: Order[];
   /** Margin positions of the connected wallet. */
   positions: Position[];
+  stakePool: StakePool | null;
+  /** Stake of the connected wallet. */
+  stake: StakeAccount | null;
   tokens: Token[];
   msw: Token;
   rewardVault: bigint;
@@ -53,21 +58,24 @@ export function useExchange(): ExchangeState {
 
   const refresh = useCallback(async () => {
     try {
-      const [config, allPools, lendPools, orders, positions, rewardVault] = await Promise.all([
+      const [config, allPools, lendPools, orders, positions, stakePool, stake, rewardVault] =
+        await Promise.all([
         client.config(),
         client.pools(),
         client.lendPools(),
         client.orders(),
         publicKey ? client.positions(publicKey) : [],
+        client.stakePool(),
+        publicKey ? client.stakeOf(publicKey) : null,
         client.tokenBalance(REWARD_VAULT),
       ]);
-      if (!config) throw new Error("MoonSwap ist auf diesem Netzwerk noch nicht gestartet.");
+      if (!config) throw new Error("MoonSwap has not been launched on this network yet.");
       const missing = [config.mswMint, ...allPools.map((p) => p.state.tokenMint)].filter(
         (mint) => !cache.has(mint.toBase58()),
       );
       for (const token of await client.tokens(missing)) cache.set(token.mint.toBase58(), token);
       const msw = cache.get(config.mswMint.toBase58());
-      if (!msw) throw new Error("Der MSW-Token wurde nicht gefunden.");
+      if (!msw) throw new Error("The MSW token was not found.");
       // Vetted markets first, then by liquidity.
       const rank = ({ state: s }: Pool) =>
         (s.refundsEnabled ? 1e20 : 0) + Number(s.reserveSol.toString());
@@ -84,6 +92,8 @@ export function useExchange(): ExchangeState {
           lendPools,
           orders: orders.filter((o) => pools.some((p) => p.address.equals(o.state.pool))),
           positions,
+          stakePool,
+          stake,
           tokens: [SOL, ...pools.map((p) => cache.get(p.state.tokenMint.toBase58())!)],
           msw,
           rewardVault,

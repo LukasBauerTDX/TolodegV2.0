@@ -32,7 +32,7 @@ export function AmountField(props: {
         <span>{label}</span>
         {balance?.amount !== undefined && (
           <span>
-            {display(balance.amount, balance.token.decimals)} verfügbar
+            {display(balance.amount, balance.token.decimals)} available
             {balance.onMax && (
               <button type="button" className="link" onClick={balance.onMax}>
                 Max
@@ -122,7 +122,7 @@ export function ActionButton(props: {
   if (!publicKey) {
     return (
       <button type="button" className="primary" onClick={pickWallet}>
-        Wallet verbinden
+        Connect wallet
       </button>
     );
   }
@@ -133,7 +133,7 @@ export function ActionButton(props: {
       disabled={props.disabled || props.busy}
       onClick={props.onClick}
     >
-      {props.busy ? "Wird bestätigt …" : props.children}
+      {props.busy ? "Confirming…" : props.children}
     </button>
   );
 }
@@ -148,7 +148,7 @@ export function StatusMessage({ status }: { status: TxStatus }) {
   if (status.kind === "success")
     return (
       <p className="notice success" role="status">
-        Bestätigt · <code>{status.signature.slice(0, 12)}…</code>
+        Confirmed · <code>{status.signature.slice(0, 12)}…</code>
       </p>
     );
   return null;
@@ -182,12 +182,12 @@ export function FeeRefund(props: {
   return (
     <div className="refund">
       <div>
-        <span>Handelsgebühr</span>
+        <span>Trading fee</span>
         <span>{display(fee, 9)} SOL</span>
       </div>
       <div>
-        <span>Erstattung</span>
-        <strong>{refund > 0n ? `≈ ${display(refund, msw.decimals)} MSW` : "keine"}</strong>
+        <span>Refund</span>
+        <strong>{refund > 0n ? `≈ ${display(refund, msw.decimals)} MSW` : "none"}</strong>
       </div>
     </div>
   );

@@ -33,8 +33,8 @@ import {
 } from "./ui.tsx";
 
 type Kind = "market" | "limit" | "stop";
-const KINDS: Record<Kind, string> = { market: "Markt", limit: "Limit", stop: "Stop" };
-const SLIPPAGE = { "10": "0,1 %", "50": "0,5 %", "100": "1 %", "300": "3 %" };
+const KINDS: Record<Kind, string> = { market: "Market", limit: "Limit", stop: "Stop" };
+const SLIPPAGE = { "10": "0.1%", "50": "0.5%", "100": "1%", "300": "3%" };
 /** A triggered stop may fill this much worse than its stop price unless told otherwise. */
 const STOP_TOLERANCE_BPS = 300n;
 const BPS = 10_000n;
@@ -49,9 +49,9 @@ export function OrderForm(props: FormProps & { price: string; onPrice: (text: st
   const [mode, setMode] = useState<"spot" | "margin">("spot");
   const canMargin = pool.state.marginEnabled;
   return (
-    <section className="panel form" aria-label="Order aufgeben">
+    <section className="panel form" aria-label="Place order">
       <Choice
-        label="Handelsart"
+        label="Trading mode"
         className="tabs"
         options={{ spot: "Spot", margin: "Margin" }}
         value={mode}
@@ -62,7 +62,7 @@ export function OrderForm(props: FormProps & { price: string; onPrice: (text: st
       ) : canMargin ? (
         <MarginForm {...props} />
       ) : (
-        <p className="empty">Für diesen Markt ist Margin-Handel nicht freigeschaltet.</p>
+        <p className="empty">Margin trading is not enabled for this market.</p>
       )}
     </section>
   );
@@ -132,16 +132,16 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
     edit(setText)(editable((spendable(input, balance) * percentage) / 100n, input.decimals));
   };
 
-  let button: ReactNode = `${token.symbol} ${isBuy ? "kaufen" : "verkaufen"}`;
-  if (lacking) button = `Nicht genug ${input.symbol}`;
-  else if (kind !== "market") button = `${KINDS[kind]}-${isBuy ? "Kauf" : "Verkauf"} aufgeben`;
+  let button: ReactNode = `${isBuy ? "Buy" : "Sell"} ${token.symbol}`;
+  if (lacking) button = `Not enough ${input.symbol}`;
+  else if (kind !== "market") button = `Place ${kind} ${isBuy ? "buy" : "sell"}`;
 
   return (
     <>
       <Choice
-        label="Richtung"
+        label="Side"
         className="sides"
-        options={{ buy: "Kaufen", sell: "Verkaufen" }}
+        options={{ buy: "Buy", sell: "Sell" }}
         value={side}
         onChange={(s) => {
           reset();
@@ -149,10 +149,10 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
           setText("");
         }}
       />
-      <Choice label="Orderart" options={KINDS} value={kind} onChange={setKind} />
+      <Choice label="Order type" options={KINDS} value={kind} onChange={setKind} />
       {isStop && (
         <AmountField
-          label="Stop-Preis"
+          label="Stop price"
           value={stopText}
           onChange={edit(setStopText)}
           placeholder={formatPrice(priceToNumber(spot, token.decimals))}
@@ -161,7 +161,7 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
       )}
       {kind !== "market" && (
         <AmountField
-          label={isStop ? "Limit-Preis (optional)" : "Limit-Preis"}
+          label={isStop ? "Limit price (optional)" : "Limit price"}
           value={priceText}
           onChange={edit(onPrice)}
           placeholder={formatPrice(priceToNumber(limit ?? spot, token.decimals))}
@@ -169,7 +169,7 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
         />
       )}
       <AmountField
-        label={isBuy ? "Einsatz" : "Menge"}
+        label={isBuy ? "Spend" : "Amount"}
         value={text}
         onChange={edit(setText)}
         unit={input.symbol}
@@ -180,12 +180,12 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
         <>
           <Rows
             rows={[
-              ["Du erhältst", `${display(quoted!, output.decimals)} ${output.symbol}`],
-              ["Mindestens", `${display(minimum!, output.decimals)} ${output.symbol}`],
+              ["You receive", `${display(quoted!, output.decimals)} ${output.symbol}`],
+              ["At least", `${display(minimum!, output.decimals)} ${output.symbol}`],
               impact > 0.03
-                ? ["Preiseinfluss", percent(impact), "warn"]
-                : ["Preiseinfluss", percent(impact)],
-              ["Netzwerkgebühr", <NetworkFee />],
+                ? ["Price impact", percent(impact), "warn"]
+                : ["Price impact", percent(impact)],
+              ["Network fee", <NetworkFee />],
             ]}
           />
           <FeeRefund exchange={exchange} trades={[{ quote, pool }]} />
@@ -193,7 +193,7 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
       )}
       {kind === "market" && (
         <Choice
-          label="Slippage-Toleranz"
+          label="Slippage tolerance"
           className="labelled"
           options={SLIPPAGE}
           value={slippage}
@@ -204,19 +204,19 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
         <Rows
           rows={[
             [
-              isBuy ? "Höchstpreis inkl. Gebühr" : "Mindestpreis nach Gebühr",
+              isBuy ? "Highest price incl. fee" : "Lowest price after fee",
               `${formatQ64(limit, token.decimals)} SOL`,
             ],
-            ["Du erhältst mindestens", `${display(minimum, output.decimals)} ${output.symbol}`],
+            ["You receive at least", `${display(minimum, output.decimals)} ${output.symbol}`],
           ]}
         />
       )}
       {executesNow && (
-        <p className="hint">Der Kurs erfüllt dein Limit schon: Die Order wird sofort ausgeführt.</p>
+        <p className="hint">The price already meets your limit: the order will fill right away.</p>
       )}
       {triggersNow && (
         <p className="hint">
-          Der Stop-Preis ist bereits erreicht: Die Order wird voraussichtlich sofort ausgelöst.
+          The stop price is already reached: the order will probably trigger right away.
         </p>
       )}
       <ActionButton
@@ -230,8 +230,8 @@ function SpotForm(props: FormProps & { price: string; onPrice: (text: string) =>
       <StatusMessage status={status} />
       {kind !== "market" && (
         <p className="hint">
-          Der Einsatz liegt bis zur Ausführung im Programm und kommt beim Stornieren zurück.
-          Ausgeführt wird immer die ganze Order.
+          The amount is held by the program until the order fills, and returned if you cancel.
+          Orders always fill completely or not at all.
         </p>
       )}
     </>
@@ -243,7 +243,7 @@ function Shares({ disabled, onPick }: { disabled: boolean; onPick: (percent: big
     <div className="shares">
       {[25n, 50n, 75n, 100n].map((p) => (
         <button key={p} type="button" disabled={disabled} onClick={() => onPick(p)}>
-          {p === 100n ? "Max" : `${p} %`}
+          {p === 100n ? "Max" : `${p}%`}
         </button>
       ))}
     </div>
@@ -301,15 +301,15 @@ function MarginForm({ exchange, pool }: FormProps) {
   const problem = !collateral
     ? null
     : collateral < MIN_COLLATERAL
-      ? `Mindestens ${display(MIN_COLLATERAL, 9)} SOL Sicherheit`
+      ? `At least ${display(MIN_COLLATERAL, 9)} SOL collateral`
       : balance !== undefined && collateral > balance
-        ? "Nicht genug SOL"
+        ? "Not enough SOL"
         : borrow > available
-          ? `Nur ${compact(Number(available) / 10 ** borrowed.decimals)} ${borrowed.symbol} leihbar`
+          ? `Only ${compact(Number(available) / 10 ** borrowed.decimals)} ${borrowed.symbol} can be borrowed`
           : isWrong(profitText, profit, isLong)
-            ? `Take-Profit muss ${isLong ? "über" : "unter"} dem Kurs liegen`
+            ? `Take profit must be ${isLong ? "above" : "below"} the price`
             : isWrong(lossText, loss, !isLong)
-              ? `Stop-Loss muss ${isLong ? "unter" : "über"} dem Kurs liegen`
+              ? `Stop loss must be ${isLong ? "below" : "above"} the price`
               : null;
 
   const submit = async () => {
@@ -333,7 +333,7 @@ function MarginForm({ exchange, pool }: FormProps) {
   return (
     <>
       <Choice
-        label="Richtung"
+        label="Side"
         className="sides"
         options={{ long: "Long", short: "Short" }}
         value={side}
@@ -343,7 +343,7 @@ function MarginForm({ exchange, pool }: FormProps) {
         }}
       />
       <AmountField
-        label="Sicherheit"
+        label="Collateral"
         value={text}
         onChange={edit(setText)}
         unit="SOL"
@@ -355,7 +355,7 @@ function MarginForm({ exchange, pool }: FormProps) {
       />
       <label className="slider">
         <span>
-          Hebel <strong>{leverage.toLocaleString("de-DE")}×</strong>
+          Leverage <strong>{leverage.toFixed(1)}×</strong>
         </span>
         <input
           type="range"
@@ -366,20 +366,20 @@ function MarginForm({ exchange, pool }: FormProps) {
           onChange={(e) => setLeverage(Number(e.target.value))}
         />
         <span className="ticks" aria-hidden>
-          <span>1,1×</span>
+          <span>1.1×</span>
           <span>{maxLeverage}×</span>
         </span>
       </label>
       <div className="pair">
         <AmountField
-          label="Take-Profit"
+          label="Take profit"
           value={profitText}
           onChange={edit(setProfitText)}
           placeholder="optional"
           unit=""
         />
         <AmountField
-          label="Stop-Loss"
+          label="Stop loss"
           value={lossText}
           onChange={edit(setLossText)}
           placeholder="optional"
@@ -390,10 +390,10 @@ function MarginForm({ exchange, pool }: FormProps) {
         <>
           <Rows
             rows={[
-              ["Positionsgröße", `${display(size, 9)} SOL`],
-              ["Einstiegspreis", `≈ ${formatQ64(entry, token.decimals)} SOL`],
+              ["Position size", `${display(size, 9)} SOL`],
+              ["Entry price", `≈ ${formatQ64(entry, token.decimals)} SOL`],
               [
-                "Liquidation bei",
+                "Liquidation at",
                 `≈ ${formatQ64(liquidation, token.decimals)} SOL (${percent(
                   Number(liquidation) / Number(spot) - 1,
                   1,
@@ -402,8 +402,8 @@ function MarginForm({ exchange, pool }: FormProps) {
                 "warn",
               ],
               [
-                "Leihzins p. a.",
-                lendPool ? percent(lendStats(lendPool).borrowRate, 1) : "nicht verfügbar",
+                "Borrow rate p.a.",
+                lendPool ? percent(lendStats(lendPool).borrowRate, 1) : "not available",
               ],
             ]}
           />
@@ -411,7 +411,7 @@ function MarginForm({ exchange, pool }: FormProps) {
         </>
       ) : null}
       <Choice
-        label="Slippage-Toleranz"
+        label="Slippage tolerance"
         className="labelled"
         options={SLIPPAGE}
         value={slippage}
@@ -423,12 +423,12 @@ function MarginForm({ exchange, pool }: FormProps) {
         tone={isLong ? "up" : "down"}
         onClick={() => void submit()}
       >
-        {problem ?? `${isLong ? "Long" : "Short"} eröffnen`}
+        {problem ?? `Open ${isLong ? "long" : "short"}`}
       </ActionButton>
       <StatusMessage status={status} />
       <p className="hint">
-        Gehebelter Handel kann deine gesamte Sicherheit aufbrauchen, auch durch Zinsen oder kurze
-        Kursausschläge.
+        Leveraged trading can cost you all of your collateral, also through interest or short
+        price spikes.
       </p>
     </>
   );

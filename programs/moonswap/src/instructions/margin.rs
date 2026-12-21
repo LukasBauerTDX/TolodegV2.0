@@ -361,8 +361,17 @@ pub fn close_position(ctx: Context<ClosePosition>, min_payout: u64) -> Result<()
     }
     emit!(PositionClosed {
         position: accs.position.key(),
+        pool: pool_key,
         owner,
+        is_long: accs.position.is_long,
         liquidated,
+        collateral: accs.position.collateral,
+        entry_sol: accs.position.entry_sol,
+        entry_token: accs.position.entry_token,
+        exit_sol: quote.sol,
+        exit_token: quote.token,
+        opened_at: accs.position.opened_at,
+        closed_at: now,
         payout,
         bad_debt: debt - repaid,
     });

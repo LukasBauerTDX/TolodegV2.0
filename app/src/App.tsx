@@ -1,42 +1,43 @@
-import { useState } from "react";
-import { LendView } from "./components/LendView.tsx";
-import { PoolsView } from "./components/PoolsView.tsx";
-import { RefundView } from "./components/RefundView.tsx";
+import type { ReactNode } from "react";
+import { EarnView } from "./components/EarnView.tsx";
+import { SocialView } from "./components/SocialView.tsx";
 import { SwapView } from "./components/SwapView.tsx";
 import { TradeView } from "./components/TradeView.tsx";
 import { Faucet, WalletButton } from "./components/Wallet.tsx";
+import { useRoute } from "./lib/route.ts";
 import { useExchange, type Exchange } from "./lib/useMoonSwap.ts";
+import { useSocial } from "./lib/useSocial.tsx";
 
+type Page = (props: { exchange: Exchange; route: string[] }) => ReactNode;
 const TABS = {
-  trade: ["Handel", TradeView],
-  swap: ["Tauschen", SwapView],
-  pools: ["Pools", PoolsView],
-  lend: ["Verleihen", LendView],
-  refund: ["Erstattung", RefundView],
-} as const satisfies Record<string, [string, (props: { exchange: Exchange }) => React.ReactNode]>;
+  trade: ["Trade", TradeView],
+  swap: ["Swap", SwapView],
+  earn: ["Staking & Earn", EarnView],
+  social: ["Social", SocialView],
+} as const satisfies Record<string, [string, Page]>;
 type Tab = keyof typeof TABS;
+const SOCIAL_PAGES = ["u", "post", "notifications"];
 
 export function App({ isLocal }: { isLocal: boolean }) {
-  const [tab, setTab] = useState<Tab>("trade");
+  const route = useRoute();
   const state = useExchange();
-  const View = TABS[tab][1];
+  const { me } = useSocial();
+  const page = route[0] ?? "";
+  const tab: Tab = Object.hasOwn(TABS, page) ? (page as Tab) : SOCIAL_PAGES.includes(page) ? "social" : "trade";
+  const View: Page = TABS[tab][1];
   return (
     <>
       <header>
-        <span className="brand">
+        <a className="brand" href="#/trade">
           <img src="/moon.svg" alt="" width={22} height={22} />
           MoonSwap
-        </span>
+        </a>
         <nav>
           {(Object.keys(TABS) as Tab[]).map((t) => (
-            <button
-              key={t}
-              type="button"
-              aria-current={t === tab ? "page" : undefined}
-              onClick={() => setTab(t)}
-            >
+            <a key={t} href={`#/${t}`} aria-current={t === tab ? "page" : undefined}>
               {TABS[t][0]}
-            </button>
+              {t === "social" && me && me.unread > 0 && <span className="count">{me.unread}</span>}
+            </a>
           ))}
         </nav>
         <div className="wallet">
@@ -47,13 +48,13 @@ export function App({ isLocal }: { isLocal: boolean }) {
         </div>
       </header>
       <main className={tab === "trade" ? "full" : undefined}>
-        {state.status === "loading" && <p className="notice">Lade Märkte …</p>}
+        {state.status === "loading" && <p className="notice">Loading markets…</p>}
         {state.status === "error" && (
           <p className="notice error" role="alert">
             {state.message}
           </p>
         )}
-        {state.status === "ready" && <View exchange={state.exchange} />}
+        {state.status === "ready" && <View exchange={state.exchange} route={route} />}
       </main>
     </>
   );

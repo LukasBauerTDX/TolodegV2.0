@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { WalletPicker } from "./components/Wallet.tsx";
+import { SocialProvider } from "./lib/useSocial.tsx";
 import "./styles.css";
 
 const endpoint = import.meta.env.VITE_RPC_URL ?? clusterApiUrl("devnet");
@@ -15,7 +16,9 @@ createRoot(document.getElementById("root")!).render(
       {/* Phantom, Solflare and all other installed wallets register themselves. */}
       <WalletProvider wallets={[]} autoConnect>
         <WalletPicker>
-          <App isLocal={isLocal} />
+          <SocialProvider>
+            <App isLocal={isLocal} />
+          </SocialProvider>
         </WalletPicker>
       </WalletProvider>
     </ConnectionProvider>

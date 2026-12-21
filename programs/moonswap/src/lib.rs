@@ -49,6 +49,18 @@ pub mod moonswap {
         instructions::collect_protocol_fees(ctx)
     }
 
+    pub fn create_stake_pool(ctx: Context<CreateStakePool>) -> Result<()> {
+        instructions::create_stake_pool(ctx)
+    }
+
+    pub fn stake(ctx: Context<Stake>, amount: u64) -> Result<()> {
+        instructions::stake(ctx, amount)
+    }
+
+    pub fn unstake(ctx: Context<Unstake>, amount: u64) -> Result<()> {
+        instructions::unstake(ctx, amount)
+    }
+
     pub fn create_pool(ctx: Context<CreatePool>) -> Result<()> {
         instructions::create_pool(ctx)
     }

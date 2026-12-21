@@ -78,7 +78,7 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
       grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } },
       rightPriceScale: { borderColor: line },
       timeScale: { borderColor: line, timeVisible: true, rightOffset: 4 },
-      localization: { locale: "de-DE" },
+      localization: { locale: "en-US" },
     });
     // Rising candles are hollow, so direction does not depend on colour alone.
     const price = api.addSeries(CandlestickSeries, {
@@ -156,25 +156,25 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
   const candle = candles.current[hovered ?? -1] ?? candles.current.at(-1);
   const change = candle ? candle.close / candle.open - 1 : 0;
   const message = !hasHistory
-    ? "Kein Kursverlauf: Für diese Seite ist kein Indexer eingerichtet (VITE_API_URL)."
+    ? "No price history: this site has no API configured (VITE_API_URL)."
     : failed && !data
-      ? "Der Kursverlauf ist gerade nicht erreichbar. Handeln funktioniert trotzdem."
+      ? "Price history is unavailable right now. Trading still works."
       : data?.length === 0
-        ? "In diesem Markt wurde noch nicht gehandelt."
+        ? "No trades in this market yet."
         : null;
 
   return (
-    <section className="panel chart" aria-label={`Kursverlauf ${symbol}/SOL`}>
+    <section className="panel chart" aria-label={`Price chart ${symbol}/SOL`}>
       <div className="chart-head">
-        <Choice label="Intervall" options={OPTIONS} value={interval} onChange={setInterval} />
+        <Choice label="Interval" options={OPTIONS} value={interval} onChange={setInterval} />
         {candle && (
           <p className="ohlc">
             {(
               [
                 ["O", candle.open],
                 ["H", candle.high],
-                ["T", candle.low],
-                ["S", candle.close],
+                ["L", candle.low],
+                ["C", candle.close],
               ] as const
             ).map(([name, value]) => (
               <span key={name}>

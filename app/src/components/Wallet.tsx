@@ -40,7 +40,7 @@ export function WalletPicker({ children }: { children: ReactNode }) {
         onClick={(e) => e.target === dialog.current && dialog.current.close()}
       >
         <div className="dialog">
-          <h2 id="wallet-title">Wallet verbinden</h2>
+          <h2 id="wallet-title">Connect wallet</h2>
           {available.length > 0 ? (
             <ul className="wallets">
               {available.map(({ adapter }) => (
@@ -61,30 +61,30 @@ export function WalletPicker({ children }: { children: ReactNode }) {
           ) : (
             <>
               <p>
-                In diesem Browser wurde keine Solana-Wallet gefunden. MoonSwap verwahrt kein
-                Guthaben und braucht deshalb eine eigene Wallet von dir.
+                No Solana wallet was found in this browser. MoonSwap never holds your funds, so
+                you need a wallet of your own.
               </p>
               <ul className="wallets">
                 {isMobile() && (
                   <li>
-                    <a href={phantomLink()}>In der Phantom-App öffnen</a>
+                    <a href={phantomLink()}>Open in the Phantom app</a>
                   </li>
                 )}
                 <li>
                   <a href="https://phantom.com/download" target="_blank" rel="noreferrer">
-                    Phantom installieren
+                    Get Phantom
                   </a>
                 </li>
                 <li>
                   <a href="https://solflare.com/download" target="_blank" rel="noreferrer">
-                    Solflare installieren
+                    Get Solflare
                   </a>
                 </li>
               </ul>
             </>
           )}
           <button type="button" className="ghost" onClick={() => dialog.current?.close()}>
-            Schließen
+            Close
           </button>
         </div>
       </dialog>
@@ -99,7 +99,7 @@ export function WalletButton() {
   if (!publicKey)
     return (
       <button type="button" className="connect" disabled={connecting} onClick={open}>
-        {connecting ? "Verbinden …" : "Wallet verbinden"}
+        {connecting ? "Connecting…" : "Connect wallet"}
       </button>
     );
   const address = publicKey.toBase58();
@@ -115,14 +115,15 @@ export function WalletButton() {
         {address.slice(0, 4)}…{address.slice(-4)}
       </summary>
       <div>
+        <a href={`#/u/${address}`}>My profile</a>
         <button type="button" onClick={() => void copy()}>
-          {copied ? "Kopiert" : "Adresse kopieren"}
+          {copied ? "Copied" : "Copy address"}
         </button>
         <button type="button" onClick={open}>
-          Wallet wechseln
+          Switch wallet
         </button>
         <button type="button" onClick={() => void disconnect()}>
-          Trennen
+          Disconnect
         </button>
       </div>
     </details>
@@ -148,7 +149,7 @@ export function Faucet({ onDone }: { onDone: () => void }) {
   };
   return (
     <button type="button" className="ghost" disabled={busy} onClick={() => void airdrop()}>
-      +100 Test-SOL
+      +100 test SOL
     </button>
   );
 }

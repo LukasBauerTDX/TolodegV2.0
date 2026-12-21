@@ -1,8 +1,9 @@
-// End-to-end check of client, keeper and indexer against a local validator:
+// End-to-end check of client, keeper and API against a local validator:
 //   npm run localnet    (first terminal)
 //   npm run setup && npm run test:e2e
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
+import { createPrivateKey, sign } from "node:crypto";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -18,7 +19,9 @@ import {
 import {
   MoonSwapClient,
   REWARD_VAULT,
+  claimable,
   SOL,
+  STAKE_REWARDS,
   estimateRefund,
   feeBps,
   quoteTwoHop,
@@ -27,6 +30,7 @@ import {
   viewPosition,
   type Token,
 } from "../app/src/lib/moonswap.ts";
+import type { TradeResult } from "../app/src/lib/social.ts";
 import { RPC_URL, connect, loadWallet, requireLocalnet, send } from "./common.ts";
 import { ONE_SOL, UNIT, listToken } from "./market.ts";
 
@@ -63,8 +67,8 @@ const balance = (t: Token) => client.balance(me, t);
 
 const dir = mkdtempSync(join(tmpdir(), "moonswap-e2e-"));
 writeFileSync(join(dir, "keeper.json"), JSON.stringify([...(await newWallet(5n)).secretKey]));
-const env = { ...process.env, RPC_URL, PORT: String(PORT), DB: join(dir, "trades.db") };
-const services = ["indexer", "keeper"].map((name) =>
+const env = { ...process.env, RPC_URL, PORT: String(PORT), DB: join(dir, "api.db") };
+const services = ["api", "keeper"].map((name) =>
   spawn(process.execPath, ["--import", "tsx", `services/${name}.ts`], {
     env: { ...env, WALLET: join(dir, "keeper.json") },
     stdio: ["ignore", "inherit", "inherit"],
@@ -190,10 +194,24 @@ try {
   await run(await client.withdraw(me, SOL, shares));
   close((await balance(SOL)) - beforeWithdraw, 2n * ONE_SOL, 2n);
 
+  // Staking: the rewards of collected fees arrive little by little.
+  await run(await client.stake(me, msw, 5n * UNIT));
+  const collect = await client.collectProtocolFees(me, token.mint, config.params.treasury);
+  await run(collect);
+  await until("staking earns SOL", async () => {
+    return claimable((await client.stakePool())!, (await client.stakeOf(me))!) > 0n;
+  });
+  const [vault, mswStaked] = [await client.tokenBalance(STAKE_REWARDS), await balance(msw)];
+  await run(await client.unstake(me, msw, 0n));
+  // Only the vault shows it: a few seconds earn less than the network fee.
+  assert((await client.tokenBalance(STAKE_REWARDS)) < vault);
+  await run(await client.unstake(me, msw, 5n * UNIT));
+  assert.equal(await balance(msw), mswStaked + 5n * UNIT);
+
   // Price history: 2 swaps, 1 hop, 1 order, 2 x open/close, 1 open, 1 push, 1 close = 11
   const address = (await pool()).address.toBase58();
   const get = async (path: string) => (await fetch(`http://127.0.0.1:${PORT}${path}`)).json();
-  await until("indexer has all trades", async () => {
+  await until("API has all trades", async () => {
     return (await get(`/trades?pool=${address}`)).length === 11;
   });
   const candles = await get(`/candles?pool=${address}&interval=60`);
@@ -203,6 +221,38 @@ try {
   assert((await get("/stats"))[address].volume > Number(60n * ONE_SOL));
   const mine = await get(`/trades?trader=${me.toBase58()}`);
   assert.equal(mine.filter((t: any) => t.kind === "liquidation").length, 1);
+
+  // Profile and shared trade
+  const origin = "http://localhost:5173";
+  const request = async (method: string, path: string, body?: object, session = "") => {
+    const response = await fetch(`http://127.0.0.1:${PORT}${path}`, {
+      method,
+      headers: { origin, authorization: `Bearer ${session}`, "content-type": "application/json" },
+      body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const { nonce, message } = (await request("POST", "/challenge", { address: me.toBase58() })).body;
+  const key = createPrivateKey({
+    key: Buffer.concat([
+      Buffer.from("302e020100300506032b657004220420", "hex"),
+      user.secretKey.subarray(0, 32),
+    ]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const signature = sign(null, Buffer.from(message), key).toString("base64");
+  const session = (await request("POST", "/session", { nonce, signature })).body.token;
+  const results: TradeResult[] = await get(`/results?owner=${me.toBase58()}`);
+  // Long, short, take-profit and liquidation, plus the spot sale and the hop
+  const count = (kind: string) => results.filter((r) => r.kind === kind).length;
+  assert.deepEqual([count("long"), count("short"), count("spot")], [3, 1, 2]);
+  assert.equal(results.filter((r) => r.liquidated).length, 1);
+  const win = results.find((r) => r.kind === "long" && r.proceeds > r.cost)!;
+  const post = await request("POST", "/posts", { text: "gm", result: win.key }, session);
+  assert.equal(post.status, 200);
+  assert.deepEqual(post.body.result, win);
+  assert.equal((await request("POST", "/posts", { text: "gm" }, "nobody")).status, 401);
   console.log("e2e ok");
 } finally {
   for (const service of services) service.kill();

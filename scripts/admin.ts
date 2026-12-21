@@ -13,16 +13,16 @@ import {
 } from "../app/src/lib/moonswap.ts";
 import { connect, loadWallet, send } from "./common.ts";
 
-const USAGE = `npm run admin -- <Befehl>
-  show                             Konfiguration und Pools anzeigen
-  market <mint> refund|margin|off  Markt freischalten: nur Erstattung, zusätzlich
-                                   Margin-Handel, oder beides aus
-  collect <mint>                   Protokollgebühren (SOL) an die Treasury senden
-  propose <adresse>                Admin-Rechte übergeben (Schritt 1, alter Admin)
-  accept                           Admin-Rechte annehmen (Schritt 2, neuer Admin)
-  set <parameter> <wert>           lpFeeBps, protocolFeeBps, refundBps, dailyRefundCap
-                                   (MSW-Basiseinheiten), priceWindowSecs, maxLeverage,
-                                   maintenanceMarginBps, treasury`;
+const USAGE = `npm run admin -- <command>
+  show                             Show configuration and markets
+  market <mint> refund|margin|off  Enable a market for refunds only, for refunds and margin
+                                   trading, or for neither
+  collect <mint>                   Send protocol fees (SOL) to stakers and treasury
+  propose <address>                Hand over admin rights (step 1, old admin)
+  accept                           Take over admin rights (step 2, new admin)
+  set <parameter> <value>          lpFeeBps, protocolFeeBps, stakerShareBps, refundBps,
+                                   dailyRefundCap (MSW base units), priceWindowSecs,
+                                   maxLeverage, maintenanceMarginBps, treasury`;
 
 const [command, ...args] = process.argv.slice(2).filter((a) => a !== "--mainnet");
 const key = (i: number) => {
@@ -38,7 +38,7 @@ const connection = await connect();
 const client = new MoonSwapClient(connection);
 const { methods } = client.program;
 const config = await client.config();
-if (!config) throw new Error("MoonSwap ist hier nicht initialisiert (npm run setup)");
+if (!config) throw new Error("MoonSwap is not initialized here (npm run setup)");
 
 switch (command) {
   case "show": {
@@ -99,7 +99,7 @@ switch (command) {
     const [name, value] = args;
     const params = config.params;
     if (!name || !value || !(name in params)) throw new Error(USAGE);
-    if (name !== "treasury" && !/^\d+$/.test(value)) throw new Error(`Ungültiger Wert: ${value}`);
+    if (name !== "treasury" && !/^\d+$/.test(value)) throw new Error(`Invalid value: ${value}`);
     const parsed =
       name === "treasury"
         ? new PublicKey(value)

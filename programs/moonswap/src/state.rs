@@ -13,8 +13,10 @@ pub struct ConfigParams {
     pub treasury: Pubkey,
     /// Fee that stays in the pool for liquidity providers.
     pub lp_fee_bps: u16,
-    /// Fee that goes to the treasury.
+    /// Fee that goes to stakers and treasury.
     pub protocol_fee_bps: u16,
+    /// Share of the protocol fee for MSW stakers; the treasury gets the rest.
+    pub staker_share_bps: u16,
     /// Share of the trading fee paid back in MSW; 10 000 = all of it.
     pub refund_bps: u16,
     /// Most MSW (base units) all traders together can receive per UTC day.
@@ -34,6 +36,7 @@ impl ConfigParams {
                 && self.lp_fee_bps as u32 + self.protocol_fee_bps as u32
                     <= MAX_TOTAL_FEE_BPS as u32
                 && self.refund_bps as u64 <= BPS_DENOMINATOR
+                && self.staker_share_bps as u64 <= BPS_DENOMINATOR
                 && (MIN_PRICE_WINDOW_SECS..=MAX_PRICE_WINDOW_SECS)
                     .contains(&self.price_window_secs)
                 && (1..=MAX_LEVERAGE).contains(&self.max_leverage)
@@ -107,7 +110,7 @@ pub struct Pool {
     /// the reserves they would raise the token price, and a trader selling back what they
     /// just bought would recover part of a fee that is refunded already.
     pub lp_fees: u64,
-    /// Lamports waiting for the treasury.
+    /// Lamports waiting for stakers and treasury.
     pub protocol_fees: u64,
     /// Averages of the price over `price_window_secs` and `MARGIN_WINDOW_SECS`.
     pub slow_price: Average,
@@ -379,5 +382,85 @@ impl Position {
             (self.stop_loss, self.take_profit)
         };
         (up != 0 && price >= up) || (down != 0 && price <= down)
+    }
+}
+
+/// All staked MSW and the SOL that is being paid out to stakers.
+#[account]
+#[derive(InitSpace)]
+pub struct StakePool {
+    pub total_staked: u64,
+    /// Lamports earned so far by one base unit of MSW that was staked all along, Q64.64.
+    pub reward_per_token: u128,
+    /// Lamports that are released evenly until `period_end`.
+    pub undistributed: u64,
+    pub period_end: i64,
+    pub last_update: i64,
+    pub bump: u8,
+}
+
+impl StakePool {
+    /// Releases what has become due. Must run before every change of the stakes.
+    pub fn update(&mut self, now: i64) -> Result<()> {
+        let elapsed = now.saturating_sub(self.last_update).max(0);
+        self.last_update += elapsed;
+        if self.undistributed == 0 || elapsed == 0 {
+            return Ok(());
+        }
+        if self.total_staked == 0 {
+            // Nobody to pay: wait instead of wasting the rewards.
+            self.period_end += elapsed;
+            return Ok(());
+        }
+        let left = self.period_end - (self.last_update - elapsed);
+        let released = if elapsed >= left {
+            self.undistributed
+        } else {
+            mul_div(self.undistributed, elapsed as u64, left as u64)?
+        };
+        self.undistributed -= released;
+        self.reward_per_token += ((released as u128) << 64) / self.total_staked as u128;
+        Ok(())
+    }
+
+    /// Adds rewards. The remaining time becomes the average of old and new rewards weighted
+    /// by amount, so tiny payments cannot be used to delay the rest.
+    pub fn add_rewards(&mut self, amount: u64, now: i64) -> Result<()> {
+        self.update(now)?;
+        let total = self
+            .undistributed
+            .checked_add(amount)
+            .ok_or(MoonSwapError::MathOverflow)?;
+        if total > 0 {
+            let old = self.undistributed as u128 * (self.period_end - now).max(0) as u128;
+            let new = amount as u128 * STAKE_PERIOD_SECS as u128;
+            self.period_end = now + (old + new).div_ceil(total as u128) as i64;
+        }
+        self.undistributed = total;
+        Ok(())
+    }
+}
+
+#[account]
+#[derive(InitSpace)]
+pub struct StakeAccount {
+    pub owner: Pubkey,
+    pub amount: u64,
+    /// `StakePool::reward_per_token` up to which `pending` is settled.
+    pub reward_per_token: u128,
+    /// Lamports ready to be claimed.
+    pub pending: u64,
+    pub bump: u8,
+}
+
+impl StakeAccount {
+    pub fn settle(&mut self, reward_per_token: u128) -> Result<()> {
+        let earned = (reward_per_token - self.reward_per_token)
+            .checked_mul(self.amount as u128)
+            .ok_or(MoonSwapError::MathOverflow)?
+            >> 64;
+        self.pending += earned as u64;
+        self.reward_per_token = reward_per_token;
+        Ok(())
     }
 }

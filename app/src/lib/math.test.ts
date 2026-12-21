@@ -42,9 +42,10 @@ test("prices convert between text, Q64.64 and numbers", () => {
 test("amounts are parsed without floating point errors", () => {
   assert.equal(parseAmount("0.1", 9), 100_000_000n);
   assert.equal(parseAmount("1,5", 6), 1_500_000n);
+  assert.equal(parseAmount("0,125", 6), 125_000n);
   assert.equal(parseAmount(".5", 1), 5n);
   assert.equal(parseAmount("18446744073.709551615", 9), 18_446_744_073_709_551_615n);
-  for (const bad of ["", ".", "-1", "1e9", "abc", "1.2.3", "0.1234567"]) {
+  for (const bad of ["", ".", "-1", "1e9", "abc", "1.2.3", "0.1234567", "1,500", "1,500,000"]) {
     assert.equal(parseAmount(bad, 6), null, bad);
   }
 });

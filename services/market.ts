@@ -1,28 +1,20 @@
-// Reads all MoonSwap trades from the blockchain into SQLite and serves price history.
-//   RPC_URL=... PORT=8787 DB=moonswap.db npm run indexer
+// Reads all trades from the blockchain into the database and answers questions about them.
 import { BorshCoder, EventParser, type Idl } from "@anchor-lang/core";
-import { Connection, type ConfirmedSignatureInfo } from "@solana/web3.js";
-import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import type { ConfirmedSignatureInfo } from "@solana/web3.js";
 import idl from "../app/src/idl/moonswap.json" with { type: "json" };
 import type { Candle, MarketStats, TradeRow } from "../app/src/lib/api.ts";
 import { PROGRAM_ID } from "../app/src/lib/moonswap.ts";
+import type { TopTrader, TradeResult } from "../app/src/lib/social.ts";
+import { connection, db } from "./db.ts";
 
-const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
-const PORT = Number(process.env.PORT ?? 8787);
 const POLL_MS = 2_000;
 const PARALLEL_REQUESTS = 5;
 const MAX_CANDLES = 1_000;
 const DAY = 86_400;
 
-const connection = new Connection(RPC_URL, "confirmed");
 const parser = new EventParser(PROGRAM_ID, new BorshCoder(idl as Idl));
 
-// One database per cluster, or a restarted local network would mix up its history.
-const genesis = await connection.getGenesisHash();
-const db = new DatabaseSync(process.env.DB ?? `moonswap-${genesis.slice(0, 8)}.db`);
 db.exec(`
-  PRAGMA journal_mode = WAL;
   CREATE TABLE IF NOT EXISTS trades (
     id INTEGER PRIMARY KEY,
     signature TEXT NOT NULL,
@@ -39,12 +31,32 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS trades_by_pool ON trades (pool, time);
   CREATE INDEX IF NOT EXISTS trades_by_trader ON trades (trader);
+  CREATE TABLE IF NOT EXISTS closed_positions (
+    position TEXT PRIMARY KEY,
+    pool TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    is_long INTEGER NOT NULL,
+    liquidated INTEGER NOT NULL,
+    collateral INTEGER NOT NULL,
+    payout INTEGER NOT NULL,
+    entry_sol INTEGER NOT NULL,
+    entry_token REAL NOT NULL,
+    exit_sol INTEGER NOT NULL,
+    exit_token REAL NOT NULL,
+    opened_at INTEGER NOT NULL,
+    closed_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS closed_by_owner ON closed_positions (owner);
+  CREATE INDEX IF NOT EXISTS closed_by_time ON closed_positions (closed_at);
   CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY CHECK (id = 1), signature TEXT);
 `);
 const insertTrade = db.prepare(
   `INSERT OR IGNORE INTO trades
      (signature, event, pool, trader, kind, is_buy, sol, tokens, price, time)
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+);
+const insertClosed = db.prepare(
+  "INSERT OR REPLACE INTO closed_positions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 );
 const saveCursor = db.prepare("INSERT OR REPLACE INTO cursor VALUES (1, ?)");
 
@@ -87,26 +99,43 @@ async function index() {
 
 function store(signature: string, logs: string[]) {
   let n = 0;
+  // The JSON IDL uses snake_case names.
   for (const { name, data } of parser.parseLogs(logs)) {
-    // The JSON IDL uses snake_case names.
-    if (name !== "Trade") continue;
-    insertTrade.run(
-      signature,
-      n++,
-      data.pool.toBase58(),
-      data.trader.toBase58(),
-      Object.keys(data.kind)[0]!.replace(/^./, (c) => c.toLowerCase()),
-      data.is_buy ? 1 : 0,
-      data.sol_amount.toString(),
-      data.token_amount.toString(),
-      Number(data.reserve_sol) / Number(data.reserve_token),
-      data.timestamp.toNumber(),
-    );
+    if (name === "Trade") {
+      insertTrade.run(
+        signature,
+        n++,
+        data.pool.toBase58(),
+        data.trader.toBase58(),
+        Object.keys(data.kind)[0]!.replace(/^./, (c) => c.toLowerCase()),
+        data.is_buy ? 1 : 0,
+        data.sol_amount.toString(),
+        data.token_amount.toString(),
+        Number(data.reserve_sol) / Number(data.reserve_token),
+        data.timestamp.toNumber(),
+      );
+    } else if (name === "PositionClosed") {
+      insertClosed.run(
+        data.position.toBase58(),
+        data.pool.toBase58(),
+        data.owner.toBase58(),
+        data.is_long ? 1 : 0,
+        data.liquidated ? 1 : 0,
+        Number(data.collateral),
+        Number(data.payout),
+        Number(data.entry_sol),
+        Number(data.entry_token),
+        Number(data.exit_sol),
+        Number(data.exit_token),
+        data.opened_at.toNumber(),
+        data.closed_at.toNumber(),
+      );
+    }
   }
 }
 
 /** Gapless candles up to now; intervals without a trade are flat. */
-function candles(pool: string, interval: number): Candle[] {
+export function candles(pool: string, interval: number): Candle[] {
   const floor = (time: number) => Math.floor(time / interval) * interval;
   const from = floor(Date.now() / 1000) - interval * (MAX_CANDLES - 1);
   const rows = db
@@ -138,7 +167,7 @@ function candles(pool: string, interval: number): Candle[] {
   return result;
 }
 
-function trades(column: "pool" | "trader", value: string): TradeRow[] {
+export function trades(column: "pool" | "trader", value: string): TradeRow[] {
   return db
     .prepare(`SELECT * FROM trades WHERE ${column} = ? ORDER BY id DESC LIMIT 50`)
     .all(value)
@@ -156,7 +185,7 @@ function trades(column: "pool" | "trader", value: string): TradeRow[] {
     }));
 }
 
-function stats(): Record<string, MarketStats> {
+export function stats(): Record<string, MarketStats> {
   const since = Math.floor(Date.now() / 1000) - DAY;
   const result: Record<string, MarketStats> = {};
   const before = db.prepare(
@@ -177,42 +206,88 @@ function stats(): Record<string, MarketStats> {
   return result;
 }
 
-createServer((request, response) => {
-  const url = new URL(request.url ?? "/", "http://localhost");
-  const pool = url.searchParams.get("pool") ?? "";
-  const interval = Number(url.searchParams.get("interval"));
-  const send = (status: number, body: unknown) => {
-    response.writeHead(status, {
-      "content-type": "application/json",
-      "access-control-allow-origin": "*",
-      "cache-control": "no-store",
-    });
-    response.end(JSON.stringify(body));
-  };
-  try {
-    if (request.method !== "GET") return send(405, { error: "method" });
-    if (url.pathname === "/candles") {
-      if (!Number.isInteger(interval) || interval < 15 || interval > 7 * DAY)
-        return send(400, { error: "interval" });
-      return send(200, candles(pool, interval));
-    }
-    if (url.pathname === "/trades") {
-      const trader = url.searchParams.get("trader");
-      return send(200, trader ? trades("trader", trader) : trades("pool", pool));
-    }
-    if (url.pathname === "/stats") return send(200, stats());
-    return send(404, { error: "not found" });
-  } catch (error) {
-    console.error(error);
-    return send(500, { error: "internal" });
-  }
-}).listen(PORT, () => console.log(`Indexer: http://localhost:${PORT} (RPC ${RPC_URL})`));
+/**
+ * Realized results of a trader, newest first: closed margin positions, and spot sales
+ * measured against the average price paid on MoonSwap. Sales of tokens that came from
+ * elsewhere have no known cost and are left out.
+ */
+export function results(owner: string): TradeResult[] {
+  const list: TradeResult[] = db
+    .prepare("SELECT * FROM closed_positions WHERE owner = ?")
+    .all(owner)
+    .map((p) => ({
+      key: `position:${p.position}`,
+      pool: String(p.pool),
+      kind: p.is_long ? "long" : "short",
+      liquidated: p.liquidated === 1,
+      cost: Number(p.collateral),
+      proceeds: Number(p.payout),
+      leverage: Number(p.entry_sol) / Number(p.collateral),
+      entryPrice: Number(p.entry_sol) / Number(p.entry_token),
+      exitPrice: Number(p.exit_sol) / Number(p.exit_token),
+      time: Number(p.closed_at),
+    }));
 
-for (;;) {
-  try {
-    await index();
-  } catch (error) {
-    console.error("Indexierung fehlgeschlagen, neuer Versuch folgt:", String(error));
+  const holdings = new Map<string, { tokens: bigint; cost: bigint }>();
+  const spot = db
+    .prepare(
+      "SELECT * FROM trades WHERE trader = ? AND kind IN ('swap', 'limitOrder') ORDER BY id",
+    )
+    .all(owner);
+  for (const t of spot) {
+    const [pool, tokens, sol] = [String(t.pool), BigInt(String(t.tokens)), BigInt(String(t.sol))];
+    const held = holdings.get(pool) ?? { tokens: 0n, cost: 0n };
+    holdings.set(pool, held);
+    if (t.is_buy) {
+      held.tokens += tokens;
+      held.cost += sol;
+    } else if (tokens <= held.tokens) {
+      const cost = (held.cost * tokens) / held.tokens;
+      held.tokens -= tokens;
+      held.cost -= cost;
+      list.push({
+        key: `trade:${t.signature}:${t.event}`,
+        pool,
+        kind: "spot",
+        liquidated: false,
+        cost: Number(cost),
+        proceeds: Number(sol),
+        leverage: 1,
+        entryPrice: Number(cost) / Number(tokens),
+        exitPrice: Number(sol) / Number(tokens),
+        time: Number(t.time),
+      });
+    } else {
+      holdings.delete(pool);
+    }
   }
-  await new Promise((r) => setTimeout(r, POLL_MS));
+  return list.filter((r) => r.cost > 0).sort((a, b) => b.time - a.time);
+}
+
+/** Most profit with margin positions within the last seven days. */
+export const topTraders = (): Omit<TopTrader, "author">[] =>
+  db
+    .prepare(
+      `SELECT owner, SUM(payout) - SUM(collateral) AS profit, SUM(collateral) AS cost,
+         COUNT(*) AS trades
+       FROM closed_positions WHERE closed_at >= ?
+       GROUP BY owner HAVING profit > 0 ORDER BY profit DESC LIMIT 5`,
+    )
+    .all(Math.floor(Date.now() / 1000) - 7 * DAY)
+    .map((r) => ({
+      address: String(r.owner),
+      profit: Number(r.profit),
+      cost: Number(r.cost),
+      trades: Number(r.trades),
+    }));
+
+export async function keepIndexing(): Promise<never> {
+  for (;;) {
+    try {
+      await index();
+    } catch (error) {
+      console.error("Indexing failed, will retry:", String(error));
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
 }

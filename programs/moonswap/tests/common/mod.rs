@@ -70,6 +70,12 @@ pub fn lend_vault(mint: &Pubkey) -> Pubkey {
 pub fn share_mint(mint: &Pubkey) -> Pubkey {
     pda(&[SHARE_MINT_SEED, lend_pda(mint).as_ref()])
 }
+pub fn stake_pool() -> Pubkey {
+    pda(&[STAKE_POOL_SEED])
+}
+pub fn stake_pda(owner: &Pubkey) -> Pubkey {
+    pda(&[STAKE_SEED, owner.as_ref()])
+}
 pub fn order_pda(owner: &Pubkey, id: u64) -> Pubkey {
     pda(&[ORDER_SEED, owner.as_ref(), &id.to_le_bytes()])
 }
@@ -96,6 +102,7 @@ pub fn default_params(treasury: Pubkey) -> ConfigParams {
         treasury,
         lp_fee_bps: 25,
         protocol_fee_bps: 5,
+        staker_share_bps: 5_000,
         refund_bps: 10_000,
         daily_refund_cap: 1_000_000 * MSW_UNIT,
         price_window_secs: WINDOW as u32,
@@ -185,6 +192,7 @@ impl Env {
         env.add_liquidity(&admin, &msw, 10_000_000 * MSW_UNIT, 10_000 * SOL)
             .unwrap();
         env.set_reference_pool(&msw).unwrap();
+        env.create_stake_pool().unwrap();
         env.set_features(&msw, true, false).unwrap();
         env
     }
@@ -656,6 +664,8 @@ impl Env {
             config: config_pda(),
             market: self.market(token),
             treasury_sol: self.create_ata(recipient, &WSOL_MINT),
+            stake_pool: stake_pool(),
+            stake_rewards: pda(&[STAKE_REWARDS_SEED]),
             token_program: spl_token::ID,
         };
         self.send(
@@ -712,6 +722,70 @@ impl Env {
         let whale = self.trader(0);
         self.mint_to(token, &whale.pubkey(), tokens);
         self.sell(&whale, token, tokens).unwrap();
+    }
+
+    // --- staking ------------------------------------------------------------
+
+    pub fn create_stake_pool(&mut self) -> TxResult {
+        let admin = self.admin.insecure_clone();
+        let accounts = moonswap::accounts::CreateStakePool {
+            payer: admin.pubkey(),
+            config: config_pda(),
+            stake_pool: stake_pool(),
+            msw_mint: self.msw,
+            wsol_mint: WSOL_MINT,
+            stake_vault: pda(&[STAKE_VAULT_SEED]),
+            stake_rewards: pda(&[STAKE_REWARDS_SEED]),
+            mint_token_program: spl_token_2022::ID,
+            token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        };
+        self.send(
+            &[ix(accounts, moonswap::instruction::CreateStakePool {})],
+            &admin,
+        )
+    }
+
+    pub fn stake(&mut self, owner: &Keypair, amount: u64) -> TxResult {
+        let msw = self.msw;
+        let accounts = moonswap::accounts::Stake {
+            owner: owner.pubkey(),
+            config: config_pda(),
+            stake_pool: stake_pool(),
+            stake: stake_pda(&owner.pubkey()),
+            msw_mint: msw,
+            stake_vault: pda(&[STAKE_VAULT_SEED]),
+            owner_msw: self.create_ata(&owner.pubkey(), &msw),
+            mint_token_program: spl_token_2022::ID,
+            system_program: anchor_lang::system_program::ID,
+        };
+        self.send(
+            &[ix(accounts, moonswap::instruction::Stake { amount })],
+            owner,
+        )
+    }
+
+    /// `of` is whose stake gets touched; the owner's for everyone but attackers.
+    pub fn unstake(&mut self, signer: &Keypair, of: &Pubkey, amount: u64) -> TxResult {
+        let msw = self.msw;
+        let accounts = moonswap::accounts::Unstake {
+            owner: signer.pubkey(),
+            config: config_pda(),
+            stake_pool: stake_pool(),
+            stake: stake_pda(of),
+            msw_mint: msw,
+            wsol_mint: WSOL_MINT,
+            stake_vault: pda(&[STAKE_VAULT_SEED]),
+            stake_rewards: pda(&[STAKE_REWARDS_SEED]),
+            owner_msw: self.create_ata(&signer.pubkey(), &msw),
+            owner_sol: self.create_ata(&signer.pubkey(), &WSOL_MINT),
+            mint_token_program: spl_token_2022::ID,
+            token_program: spl_token::ID,
+        };
+        self.send(
+            &[ix(accounts, moonswap::instruction::Unstake { amount })],
+            signer,
+        )
     }
 
     // --- orders -------------------------------------------------------------

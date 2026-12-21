@@ -28,10 +28,10 @@ export function LendView({ exchange }: { exchange: Exchange }) {
   const pool = token && exchange.lendPoolFor(token.mint);
   return (
     <section className="card">
-      <h1>Verleihen</h1>
+      <h1>Lend</h1>
       <p className="small">
-        Dein Geld finanziert die Margin-Positionen anderer, dafür erhältst du Zinsen. Fällt der Kurs
-        schneller, als liquidiert werden kann, tragen die Verleiher den Verlust.
+        Your deposit funds the margin positions of others and earns interest. If the price moves
+        faster than positions can be liquidated, lenders carry the loss.
       </p>
       {token && pool ? (
         <LendForm
@@ -44,7 +44,7 @@ export function LendView({ exchange }: { exchange: Exchange }) {
           }
         />
       ) : (
-        <p>Noch kein Token kann verliehen werden.</p>
+        <p>No token can be lent yet.</p>
       )}
     </section>
   );
@@ -100,9 +100,9 @@ function LendForm(props: {
   return (
     <>
       <Choice
-        label="Aktion"
+        label="Action"
         className="tabs"
-        options={{ lend: "Einzahlen", withdraw: "Abheben" }}
+        options={{ lend: "Deposit", withdraw: "Withdraw" }}
         value={mode}
         onChange={(m) => {
           reset();
@@ -111,7 +111,7 @@ function LendForm(props: {
         }}
       />
       <AmountField
-        label={isLending ? "Einzahlen" : "Abheben"}
+        label={isLending ? "Deposit" : "Withdraw"}
         value={text}
         onChange={(value) => {
           reset();
@@ -126,15 +126,15 @@ function LendForm(props: {
       />
       <Rows
         rows={[
-          ["Zins für Verleiher p. a.", percent(stats.supplyRate)],
-          ["Zins für Leihende p. a.", percent(stats.borrowRate)],
-          ["Ausgeliehen", percent(stats.utilization)],
-          ["Insgesamt eingezahlt", whole(stats.cash + stats.debt)],
-          ["Dein Guthaben", whole(lent)],
+          ["Lenders earn p.a.", percent(stats.supplyRate)],
+          ["Borrowers pay p.a.", percent(stats.borrowRate)],
+          ["Lent out", percent(stats.utilization)],
+          ["Total deposits", whole(stats.cash + stats.debt)],
+          ["Your deposit", whole(lent)],
         ]}
       />
       <ActionButton disabled={!amount || tooMuch} busy={busy} onClick={() => void submit()}>
-        {tooMuch ? "Betrag zu hoch" : isLending ? "Einzahlen" : "Abheben"}
+        {tooMuch ? "Amount too high" : isLending ? "Deposit" : "Withdraw"}
       </ActionButton>
       <StatusMessage status={status} />
     </>

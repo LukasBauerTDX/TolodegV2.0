@@ -44,6 +44,8 @@ export type Pool = Keyed<Accounts["pool"]>;
 export type Order = Keyed<Accounts["order"]>;
 export type Position = Keyed<Accounts["position"]>;
 export type LendPool = Keyed<Accounts["lendPool"]>;
+export type StakePool = Accounts["stakePool"];
+export type StakeAccount = Accounts["stakeAccount"];
 
 export interface Token {
   mint: PublicKey;
@@ -97,6 +99,10 @@ const lendVaultAddress = (mint: PublicKey) =>
   pda(seed("lend_vault"), lendPoolAddress(mint).toBuffer());
 export const shareMintAddress = (mint: PublicKey) =>
   pda(seed("share_mint"), lendPoolAddress(mint).toBuffer());
+const STAKE_POOL = pda(seed("stake_pool"));
+const STAKE_VAULT = pda(seed("stake_vault"));
+export const STAKE_REWARDS = pda(seed("stake_rewards"));
+const stakeAddress = (owner: PublicKey) => pda(seed("stake"), owner.toBuffer());
 const orderAddress = (owner: PublicKey, id: bigint) =>
   pda(seed("order"), owner.toBuffer(), u64(id));
 const positionAddress = (owner: PublicKey, id: bigint) =>
@@ -165,6 +171,23 @@ export function lendStats({ state }: LendPool) {
 }
 export const sharesToAmount = (pool: LendPool, shares: bigint, supply: bigint) =>
   (shares * (big(pool.state.cash) + big(pool.state.debt) + 1n)) / (supply + MINIMUM_LIQUIDITY);
+
+/** Lamports that stakers receive per second right now. */
+export function stakeRewardRate(pool: StakePool, now = Date.now() / 1000): number {
+  const left = pool.periodEnd.toNumber() - pool.lastUpdate.toNumber();
+  if (left <= 0 || (now >= pool.periodEnd.toNumber() && !pool.totalStaked.isZero())) return 0;
+  return Number(big(pool.undistributed)) / left;
+}
+/** Lamports a staker could claim now; mirrors `StakePool::update` and `settle`. */
+export function claimable(pool: StakePool, stake: StakeAccount, now = Date.now() / 1000): bigint {
+  const total = big(pool.totalStaked);
+  const left = BigInt(pool.periodEnd.sub(pool.lastUpdate).toString());
+  const elapsed = BigInt(Math.max(0, Math.floor(now) - pool.lastUpdate.toNumber()));
+  const waiting = big(pool.undistributed);
+  const released = elapsed >= left ? waiting : (waiting * elapsed) / left;
+  const perToken = big(pool.rewardPerToken) + (total > 0n ? (released << 64n) / total : 0n);
+  return big(stake.pending) + (((perToken - big(stake.rewardPerToken)) * big(stake.amount)) >> 64n);
+}
 
 export interface PositionView {
   /** Position size in SOL at the current price. */
@@ -268,6 +291,9 @@ export class MoonSwapClient {
     return () => void this.connection.removeProgramAccountChangeListener(id);
   }
   lendPools = async (): Promise<LendPool[]> => keyed(await this.program.account.lendPool.all());
+  stakePool = () => this.program.account.stakePool.fetchNullable(STAKE_POOL);
+  stakeOf = (owner: PublicKey) =>
+    this.program.account.stakeAccount.fetchNullable(stakeAddress(owner));
   /** All orders, or those of one owner. */
   orders = async (owner?: PublicKey): Promise<Order[]> =>
     keyed(await this.program.account.order.all(ownedBy(owner)));
@@ -453,9 +479,78 @@ export class MoonSwapClient {
           config: CONFIG,
           market: this.market(token),
           treasurySol: ata(treasury, SOL),
+          stakePool: STAKE_POOL,
+          stakeRewards: STAKE_REWARDS,
           tokenProgram: TOKEN_PROGRAM_ID,
         })
         .instruction(),
+    ];
+  }
+
+  // --- staking
+
+  async createStakePool(payer: PublicKey, msw: Token): Promise<TransactionInstruction[]> {
+    return [
+      await this.program.methods
+        .createStakePool()
+        .accountsStrict({
+          payer,
+          config: CONFIG,
+          stakePool: STAKE_POOL,
+          mswMint: msw.mint,
+          wsolMint: NATIVE_MINT,
+          stakeVault: STAKE_VAULT,
+          stakeRewards: STAKE_REWARDS,
+          mintTokenProgram: msw.program,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction(),
+    ];
+  }
+
+  async stake(owner: PublicKey, msw: Token, amount: bigint): Promise<TransactionInstruction[]> {
+    return [
+      await this.program.methods
+        .stake(bn(amount))
+        .accountsStrict({
+          owner,
+          config: CONFIG,
+          stakePool: STAKE_POOL,
+          stake: stakeAddress(owner),
+          mswMint: msw.mint,
+          stakeVault: STAKE_VAULT,
+          ownerMsw: ata(owner, msw),
+          mintTokenProgram: msw.program,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction(),
+    ];
+  }
+
+  /** Also pays out all rewards; amount 0n only claims them. */
+  async unstake(owner: PublicKey, msw: Token, amount: bigint): Promise<TransactionInstruction[]> {
+    return [
+      openAccount(owner, msw),
+      openAccount(owner, SOL),
+      await this.program.methods
+        .unstake(bn(amount))
+        .accountsStrict({
+          owner,
+          config: CONFIG,
+          stakePool: STAKE_POOL,
+          stake: stakeAddress(owner),
+          mswMint: msw.mint,
+          wsolMint: NATIVE_MINT,
+          stakeVault: STAKE_VAULT,
+          stakeRewards: STAKE_REWARDS,
+          ownerMsw: ata(owner, msw),
+          ownerSol: ata(owner, SOL),
+          mintTokenProgram: msw.program,
+          tokenProgram: TOKEN_PROGRAM_ID,
+        })
+        .instruction(),
+      unwrapSol(owner),
     ];
   }
 
@@ -805,16 +900,16 @@ const wrapSol = (user: PublicKey, lamports: bigint): TransactionInstruction[] =>
 const unwrapSol = (user: PublicKey) => createCloseAccountInstruction(ata(user, SOL), user, user);
 
 const ERRORS: Record<string, string> = {
-  SlippageExceeded: "Der Kurs hat sich über deine Slippage-Toleranz hinaus bewegt.",
-  InsufficientLiquidity: "Für diesen Betrag ist nicht genug Liquidität vorhanden.",
-  LeverageTooHigh: "Der Hebel ist für diese Positionsgröße zu hoch.",
-  OpenInterestExceeded: "Das Margin-Limit dieses Markts ist ausgeschöpft.",
+  SlippageExceeded: "The price moved beyond your slippage tolerance.",
+  InsufficientLiquidity: "There is not enough liquidity for this amount.",
+  LeverageTooHigh: "The leverage is too high for this position size.",
+  OpenInterestExceeded: "The margin limit of this market is reached.",
   PriceDeviation:
-    "Der Kurs bewegt sich gerade stark. Versuche es in etwa einer Minute noch einmal.",
-  MarginDisabled: "Für diesen Markt ist Margin-Handel nicht freigeschaltet.",
+    "The price is moving fast right now. Try again in about a minute.",
+  MarginDisabled: "Margin trading is not enabled for this market.",
   UnsupportedMintExtension:
-    "Dieser Token nutzt Token-2022-Erweiterungen (z. B. Transfer-Gebühren), die nicht unterstützt werden.",
-  ZeroAmount: "Der Betrag muss größer als null sein.",
+    "This token uses Token-2022 extensions (such as transfer fees) that are not supported.",
+  ZeroAmount: "The amount must be greater than zero.",
 };
 
 /** Readable message for anything thrown while simulating or sending. */
@@ -827,7 +922,7 @@ export function describeError(error: unknown): string {
   );
   if (known) return ERRORS[known.name] ?? known.msg;
   if (/insufficient (lamports|funds)|no record of a prior credit/i.test(text))
-    return "Dein Guthaben reicht nicht aus.";
-  if (/user rejected/i.test(text)) return "Transaktion abgelehnt.";
+    return "Your balance is too low.";
+  if (/user rejected/i.test(text)) return "Request rejected in the wallet.";
   return text.split("\n")[0]!.slice(0, 200);
 }

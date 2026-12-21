@@ -28,6 +28,10 @@ pub const LIQUIDATION_BONUS_BPS: u64 = 100;
 /// when the owner closes it themselves.
 pub const KEEPER_TIP_LAMPORTS: u64 = 200_000;
 
+/// Fees collected for stakers are paid out evenly over this time, so that staking for just
+/// the moment of a payout earns nothing.
+pub const STAKE_PERIOD_SECS: i64 = 7 * SECONDS_PER_DAY;
+
 // Borrow rate per year = base + slope * utilization.
 pub const BORROW_BASE_BPS: u64 = 500;
 pub const BORROW_SLOPE_BPS: u64 = 4_500;
@@ -44,6 +48,10 @@ pub const LP_MINT_SEED: &[u8] = b"lp_mint";
 pub const LEND_SEED: &[u8] = b"lend";
 pub const LEND_VAULT_SEED: &[u8] = b"lend_vault";
 pub const SHARE_MINT_SEED: &[u8] = b"share_mint";
+pub const STAKE_POOL_SEED: &[u8] = b"stake_pool";
+pub const STAKE_VAULT_SEED: &[u8] = b"stake_vault";
+pub const STAKE_REWARDS_SEED: &[u8] = b"stake_rewards";
+pub const STAKE_SEED: &[u8] = b"stake";
 pub const ORDER_SEED: &[u8] = b"order";
 pub const POSITION_SEED: &[u8] = b"position";
 pub const ESCROW_TOKEN_SEED: &[u8] = b"escrow_token";

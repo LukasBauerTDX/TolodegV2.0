@@ -42,8 +42,18 @@ pub struct PoolCreated {
 #[event]
 pub struct PositionClosed {
     pub position: Pubkey,
+    pub pool: Pubkey,
     pub owner: Pubkey,
+    pub is_long: bool,
     pub liquidated: bool,
+    pub collateral: u64,
+    /// Trades that opened and closed the position.
+    pub entry_sol: u64,
+    pub entry_token: u64,
+    pub exit_sol: u64,
+    pub exit_token: u64,
+    pub opened_at: i64,
+    pub closed_at: i64,
     /// Lamports paid out to the owner, without account rent and keeper tip.
     pub payout: u64,
     /// Debt the lenders could not recover, in units of the borrowed asset.

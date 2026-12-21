@@ -72,8 +72,13 @@ export function withSlippage(amount: bigint, slippageBps: bigint): bigint {
   return (amount * (BPS - slippageBps)) / BPS;
 }
 
-/** "1.5" -> 1500000000n; null for anything that is not a plain decimal number. */
+/**
+ * "1.5" -> 1500000000n; null for anything that is not a plain decimal number. A comma counts
+ * as decimal point, because that is what many phone keyboards offer, unless it could just as
+ * well separate thousands: "1,500" is rejected.
+ */
 export function parseAmount(text: string, decimals: number): bigint | null {
+  if (/^[1-9]\d*,\d{3}$/.test(text.trim())) return null;
   const match = /^(\d*)(?:[.,](\d*))?$/.exec(text.trim());
   if (!match || !/\d/.test(text)) return null;
   const fraction = match[2] ?? "";

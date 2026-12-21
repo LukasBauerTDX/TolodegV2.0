@@ -78,7 +78,9 @@ fn fees_are_always_paid_in_sol() {
     assert!(env.collect_fees(&token, &user.pubkey()).is_err());
     let treasury = env.treasury.pubkey();
     env.collect_fees(&token, &treasury).unwrap();
-    assert_eq!(env.balance(&treasury, &WSOL_MINT), fees);
+    // The other half goes to the stakers.
+    assert_eq!(env.balance(&treasury, &WSOL_MINT), fees - fees / 2);
+    assert_eq!(env.token(&pda(&[STAKE_REWARDS_SEED])).amount, fees / 2);
     env.assert_solvent(&token);
 }
 

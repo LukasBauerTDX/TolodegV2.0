@@ -4,7 +4,7 @@
 //   1. create MSW (Token-2022, name and symbol on-chain, fixed supply of 1 billion)
 //   2. initialize the program and fill the reward vault
 //   3. open the MSW/SOL pool and make it the price source for refunds
-//   4. open the SOL lending pool that funds long positions
+//   4. open the SOL lending pool that funds long positions, and MSW staking
 import BN from "bn.js";
 import { TOKEN_2022_PROGRAM_ID, createTransferCheckedInstruction } from "@solana/spl-token";
 import { PublicKey, SystemProgram, type Connection, type Keypair } from "@solana/web3.js";
@@ -26,7 +26,7 @@ import { createToken } from "./token.ts";
 const DECIMALS = 9;
 const amount = (name: string, fallback: string, decimals = DECIMALS): bigint => {
   const value = parseAmount(process.env[name] ?? fallback, decimals);
-  if (value === null) throw new Error(`${name} ist keine gültige Zahl`);
+  if (value === null) throw new Error(`${name} is not a valid number`);
   return value;
 };
 
@@ -68,6 +68,7 @@ if (!config) {
     treasury: new PublicKey(process.env.TREASURY ?? admin.publicKey),
     lpFeeBps: 25,
     protocolFeeBps: 5,
+    stakerShareBps: 5_000,
     refundBps: 10_000,
     dailyRefundCap: new BN(amount("DAILY_REFUND_CAP", "1000000").toString()),
     priceWindowSecs: 600,
@@ -97,7 +98,7 @@ if (!config) {
 console.log(`MSW     ${config.mswMint.toBase58()}`);
 
 const [msw] = await client.tokens([config.mswMint]);
-if (!msw) throw new Error("MSW fehlt auf diesem Cluster");
+if (!msw) throw new Error("MSW does not exist on this cluster");
 
 if ((await client.tokenBalance(REWARD_VAULT)) === 0n && config.refundedTotal.isZero()) {
   await send(connection, admin, [
@@ -136,5 +137,8 @@ if (!config.referencePool) {
 if (!(await connection.getAccountInfo(lendPoolAddress(SOL.mint)))) {
   await send(connection, admin, await client.createLendPool(admin.publicKey, SOL));
 }
+if (!(await client.stakePool())) {
+  await send(connection, admin, await client.createStakePool(admin.publicKey, msw));
+}
 console.log(`Pool    ${pool.address.toBase58()} (MSW/SOL)`);
-console.log("Fertig.");
+console.log("Done.");

@@ -7,21 +7,21 @@ export function RefundView({ exchange }: { exchange: Exchange }) {
   const left = remainingToday(config);
   const amount = (n: bigint) => `${display(n, msw.decimals)} MSW`;
   const stats = [
-    ["Heute noch verfügbar", amount(left < rewardVault ? left : rewardVault)],
-    ["Tageslimit für alle", amount(big(config.params.dailyRefundCap))],
-    ["Bisher erstattet", amount(big(config.refundedTotal))],
-    ["Vorrat", amount(rewardVault)],
+    ["Left for today", amount(left < rewardVault ? left : rewardVault)],
+    ["Daily limit for everyone", amount(big(config.params.dailyRefundCap))],
+    ["Refunded so far", amount(big(config.refundedTotal))],
+    ["Reserve", amount(rewardVault)],
   ];
   const markets = pools.filter((p) => p.state.refundsEnabled).map((p) => exchange.tokenOf(p).symbol);
   return (
     <section className="card wide">
-      <h1>Gebühr zurück in MSW</h1>
+      <h1>Fees back in MSW</h1>
       <p>
-        Jeder Trade kostet {percent(Number(feeBps(config)) / 10_000)} Handelsgebühr in SOL. Den{" "}
+        Every trade costs a {percent(Number(feeBps(config)) / 10_000)} fee in SOL. You get{" "}
         {config.params.refundBps === 10_000
-          ? "vollen Gegenwert"
-          : `Gegenwert zu ${percent(config.params.refundBps / 10_000)}`}{" "}
-        bekommst du in derselben Transaktion in MSW zurück.
+          ? "its full value"
+          : `${percent(config.params.refundBps / 10_000)} of its value`}{" "}
+        back in MSW within the same transaction.
       </p>
       <dl className="stats">
         {stats.map(([label, value]) => (
@@ -31,15 +31,15 @@ export function RefundView({ exchange }: { exchange: Exchange }) {
           </div>
         ))}
       </dl>
-      <p>Märkte mit Erstattung: {markets.join(", ") || "noch keine"}</p>
+      <p>Markets with refunds: {markets.join(", ") || "none yet"}</p>
       <p className="small">
-        Die Netzwerkgebühr von Solana gehört nicht dazu. Umgerechnet wird mit dem aktuellen
-        MSW-Kurs oder seinem Durchschnitt über {config.params.priceWindowSecs / 60} Minuten, je
-        nachdem, welcher höher ist. Ist das Tageslimit (UTC) oder der Vorrat erschöpft, geht der
-        Handel ohne Erstattung weiter. MSW hat eine feste Gesamtmenge, der Vorrat ist also endlich.
+        Solana's network fee is not included. The refund uses the current MSW price or its average
+        over {config.params.priceWindowSecs / 60} minutes, whichever is higher. When the daily limit
+        (UTC) or the reserve is used up, trading continues without refunds. MSW has a fixed supply,
+        so the reserve is finite.
       </p>
       <p className="small">
-        MSW-Adresse: <code>{msw.mint.toBase58()}</code>
+        MSW address: <code>{msw.mint.toBase58()}</code>
       </p>
     </section>
   );

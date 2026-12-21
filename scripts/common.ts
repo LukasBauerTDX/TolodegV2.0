@@ -16,7 +16,7 @@ export const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
 
 export function loadWallet(): Keypair {
   const path = process.env.WALLET ?? `${homedir()}/.config/solana/id.json`;
-  if (!existsSync(path)) throw new Error(`Wallet ${path} fehlt (Pfad über WALLET=... setzen)`);
+  if (!existsSync(path)) throw new Error(`Wallet ${path} not found (set its path with WALLET=...)`);
   return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(path, "utf8"))));
 }
 
@@ -27,7 +27,7 @@ export async function connect(): Promise<Connection> {
     (await connection.getGenesisHash()) === MAINNET_GENESIS &&
     !process.argv.includes("--mainnet")
   ) {
-    throw new Error("Das ist Mainnet mit echtem Geld. Zum Bestätigen --mainnet anhängen.");
+    throw new Error("This is mainnet with real money. Append --mainnet to confirm.");
   }
   return connection;
 }
@@ -50,5 +50,5 @@ export async function send(
 
 export function requireLocalnet() {
   if (!/\/\/(127\.0\.0\.1|localhost)[:/]/.test(RPC_URL))
-    throw new Error("Nur für das lokale Netz gedacht");
+    throw new Error("For the local network only");
 }

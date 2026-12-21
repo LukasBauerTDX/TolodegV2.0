@@ -11,12 +11,12 @@ const admin = loadWallet();
 const me = admin.publicKey;
 const client = new MoonSwapClient(connection);
 const config = await client.config();
-if (!config) throw new Error("Zuerst npm run setup ausführen");
+if (!config) throw new Error("Run npm run setup first");
 const [msw] = await client.tokens([config.mswMint]);
 
 const LISTINGS: Listing[] = [
-  { name: "Demo Krater", symbol: "KRATER", poolTokens: 200_000n, poolSol: 5_000n },
-  { name: "Demo Ebbe", symbol: "EBBE", poolTokens: 80_000_000n, poolSol: 2_000n },
+  { name: "Demo Crater", symbol: "CRATER", poolTokens: 200_000n, poolSol: 5_000n },
+  { name: "Demo Tide", symbol: "TIDE", poolTokens: 80_000_000n, poolSol: 2_000n },
 ];
 const known = await client.tokens((await client.pools()).map((p) => p.state.tokenMint));
 const tokens = [];
@@ -28,7 +28,7 @@ for (const listing of LISTINGS) {
   tokens.push({ token, start: Number(listing.poolSol) / Number(listing.poolTokens) });
 }
 
-console.log("Zufallshandel läuft (Ctrl-C beendet) ...");
+console.log("Trading at random (Ctrl-C to stop) ...");
 for (;;) {
   for (const { token, start } of tokens) {
     try {

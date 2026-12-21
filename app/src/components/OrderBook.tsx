@@ -7,7 +7,7 @@ import { useRemote } from "../lib/useMoonSwap.ts";
 import { Choice } from "./ui.tsx";
 
 const LEVELS = 8;
-const STEPS = { "0.001": "0,1 %", "0.005": "0,5 %", "0.01": "1 %" };
+const STEPS = { "0.001": "0.1%", "0.005": "0.5%", "0.01": "1%" };
 
 /** Q64.64 price at which an order would be filled. */
 export const limitPrice = ({ state: o }: Order) => {
@@ -26,9 +26,9 @@ export function MarketDepth(props: {
   return (
     <section className="panel depth">
       <Choice
-        label="Ansicht"
+        label="View"
         className="tabs"
-        options={{ book: "Orderbuch", trades: "Letzte Trades" }}
+        options={{ book: "Order book", trades: "Recent trades" }}
         value={view}
         onChange={setView}
       />
@@ -83,7 +83,7 @@ function Book(props: {
       <td>
         <button
           type="button"
-          title="Als Limit-Preis übernehmen"
+          title="Use as limit price"
           onClick={() => onPick(l.price)}
         >
           {formatPrice(l.price, spot)}
@@ -98,12 +98,12 @@ function Book(props: {
       <table className="book">
         <thead>
           <tr>
-            <th>Preis (SOL)</th>
-            <th title="So viel handelt der Pool bis zu diesem Preis">Pool</th>
-            <th title="Offene Limit-Orders in diesem Preisbereich">Orders</th>
+            <th>Price (SOL)</th>
+            <th title="What the pool trades until it reaches this price">Pool</th>
+            <th title="Open limit orders in this price range">Orders</th>
           </tr>
         </thead>
-        <tbody aria-label="Verkaufsseite">{asks.reverse().map((l) => row(l, "down"))}</tbody>
+        <tbody aria-label="Asks">{asks.reverse().map((l) => row(l, "down"))}</tbody>
         <tbody>
           <tr className="mid">
             <td colSpan={3}>
@@ -111,10 +111,10 @@ function Book(props: {
             </td>
           </tr>
         </tbody>
-        <tbody aria-label="Kaufseite">{bids.map((l) => row(l, "up"))}</tbody>
+        <tbody aria-label="Bids">{bids.map((l) => row(l, "up"))}</tbody>
       </table>
       <label className="book-foot">
-        Stufen
+        Steps
         <select value={step} onChange={(e) => setStep(e.target.value as keyof typeof STEPS)}>
           {Object.entries(STEPS)
             .sort()
@@ -124,7 +124,7 @@ function Book(props: {
               </option>
             ))}
         </select>
-        <span>Mengen in {token.symbol}</span>
+        <span>Amounts in {token.symbol}</span>
       </label>
     </>
   );
@@ -134,25 +134,25 @@ function Trades({ pool, token }: { pool: Pool; token: Token }) {
   const address = pool.address.toBase58();
   const load = useCallback(() => fetchTrades({ pool: address }), [address]);
   const { data, failed } = useRemote<TradeRow[]>(load, 3_000);
-  if (!hasHistory || (failed && !data)) return <p className="empty">Nicht verfügbar.</p>;
-  if (!data) return <p className="empty">Lade …</p>;
-  if (data.length === 0) return <p className="empty">Noch keine Trades.</p>;
+  if (!hasHistory || (failed && !data)) return <p className="empty">Not available.</p>;
+  if (!data) return <p className="empty">Loading…</p>;
+  if (data.length === 0) return <p className="empty">No trades yet.</p>;
   const scale = 10 ** (token.decimals - 9);
   return (
     <div className="scroll-y">
       <table className="book trades">
         <thead>
           <tr>
-            <th>Preis (SOL)</th>
+            <th>Price (SOL)</th>
             <th>{token.symbol}</th>
-            <th>Zeit</th>
+            <th>Time</th>
           </tr>
         </thead>
         <tbody>
           {data.map((t) => (
             <tr key={t.id}>
               <td>
-                <i className={t.isBuy ? "arrow up" : "arrow down"} role="img" aria-label={t.isBuy ? "Kauf" : "Verkauf"} />
+                <i className={t.isBuy ? "arrow up" : "arrow down"} role="img" aria-label={t.isBuy ? "Buy" : "Sell"} />
                 {formatPrice(t.price * scale)}
               </td>
               <td>{compact(Number(t.tokens) / 10 ** token.decimals)}</td>

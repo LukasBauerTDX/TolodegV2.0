@@ -88,16 +88,16 @@ export function SwapView({ exchange }: { exchange: Exchange }) {
 
   return (
     <section className="card">
-      <h1>Tauschen</h1>
+      <h1>Swap</h1>
       <AmountField
-        label="Du gibst"
+        label="You pay"
         value={text}
         onChange={(value) => {
           reset();
           setText(value);
         }}
         unit={
-          <TokenSelect label="Token geben" tokens={tokens} value={from} onChange={(m) => choose(0, m)} />
+          <TokenSelect label="Token to pay" tokens={tokens} value={from} onChange={(m) => choose(0, m)} />
         }
         balance={{
           amount: balance,
@@ -108,16 +108,16 @@ export function SwapView({ exchange }: { exchange: Exchange }) {
       <button
         type="button"
         className="flip"
-        aria-label="Richtung wechseln"
+        aria-label="Switch direction"
         onClick={() => choose(0, to.mint.toBase58())}
       >
         ↓
       </button>
       <AmountField
-        label="Du erhältst"
+        label="You receive"
         value={output ? display(output, to.decimals) : ""}
         unit={
-          <TokenSelect label="Token erhalten" tokens={tokens} value={to} onChange={(m) => choose(1, m)} />
+          <TokenSelect label="Token to receive" tokens={tokens} value={to} onChange={(m) => choose(1, m)} />
         }
         balance={{ amount: balanceOf(to), token: to }}
       />
@@ -125,11 +125,11 @@ export function SwapView({ exchange }: { exchange: Exchange }) {
         <>
           <Rows
             rows={[
-              ["Mindestens", `${display(withSlippage(output, SLIPPAGE), to.decimals)} ${to.symbol}`],
+              ["At least", `${display(withSlippage(output, SLIPPAGE), to.decimals)} ${to.symbol}`],
               impact > 0.03
-                ? ["Preiseinfluss", percent(impact), "warn"]
-                : ["Preiseinfluss", percent(impact)],
-              ["Netzwerkgebühr", <NetworkFee />],
+                ? ["Price impact", percent(impact), "warn"]
+                : ["Price impact", percent(impact)],
+              ["Network fee", <NetworkFee />],
             ]}
           />
           <FeeRefund exchange={exchange} trades={trades} />
@@ -137,10 +137,10 @@ export function SwapView({ exchange }: { exchange: Exchange }) {
       )}
       <ActionButton disabled={!output || lacking} busy={busy} onClick={() => void submit()}>
         {lacking
-          ? `Nicht genug ${from.symbol}`
+          ? `Not enough ${from.symbol}`
           : amount && !output
-            ? "Für diesen Betrag gibt es keinen Pool"
-            : "Tauschen"}
+            ? "No pool for this amount"
+            : "Swap"}
       </ActionButton>
       <StatusMessage status={status} />
     </section>

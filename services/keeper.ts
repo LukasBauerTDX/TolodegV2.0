@@ -17,6 +17,9 @@ import {
 import { connect, loadWallet, send } from "../scripts/common.ts";
 
 const POLL_MS = 2_000;
+/** Protocol fees above this are sent to stakers and treasury, at most once an hour. */
+const COLLECT_ABOVE_LAMPORTS = 50_000_000n;
+const COLLECT_MS = 3_600_000;
 /** After a failure (usually another keeper was faster) wait before trying again. */
 const RETRY_MS = 15_000;
 
@@ -25,6 +28,7 @@ const wallet = loadWallet();
 const client = new MoonSwapClient(connection);
 const tokens = new Map<string, Token>();
 const retryAt = new Map<string, number>();
+const collectAt = new Map<string, number>();
 
 async function token(mint: PublicKey): Promise<Token> {
   const key = mint.toBase58();
@@ -43,7 +47,7 @@ async function attempt(
     console.log(`${what} ${key}: ${await send(connection, wallet, await build())}`);
   } catch (error) {
     retryAt.set(key, Date.now() + RETRY_MS);
-    console.warn(`${what} ${key} nicht ausgeführt: ${describeError(error)}`);
+    console.warn(`${what} ${key} not executed: ${describeError(error)}`);
   }
 }
 
@@ -88,6 +92,16 @@ async function run() {
     );
   }
 
+  for (const { address, state } of pools) {
+    const key = address.toBase58();
+    if (big(state.protocolFees) < COLLECT_ABOVE_LAMPORTS || (collectAt.get(key) ?? 0) > Date.now())
+      continue;
+    collectAt.set(key, Date.now() + COLLECT_MS);
+    await attempt("Fees of pool", address, () =>
+      client.collectProtocolFees(wallet.publicKey, state.tokenMint, config.params.treasury),
+    );
+  }
+
   for (const order of orders) {
     const { state } = order;
     const pool = poolOf(state.pool);
@@ -109,12 +123,12 @@ async function run() {
   }
 }
 
-console.log(`Keeper ${wallet.publicKey.toBase58()} läuft`);
+console.log(`Keeper ${wallet.publicKey.toBase58()} is running`);
 for (;;) {
   try {
     await run();
   } catch (error) {
-    console.error("Durchlauf fehlgeschlagen:", String(error));
+    console.error("Round failed:", String(error));
   }
   await new Promise((r) => setTimeout(r, POLL_MS));
 }

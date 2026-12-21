@@ -25,10 +25,10 @@ export function PoolsView({ exchange }: { exchange: Exchange }) {
       <section className="card wide">
         <h1>Pools</h1>
         <p className="small">
-          Wer Token und SOL einzahlt, erhält einen Teil jeder Handelsgebühr. Weicht der Kurs stark
-          vom Einzahlungskurs ab, kann der Bestand weniger wert sein als bloßes Halten.
+          Deposit a token together with SOL and earn a part of every trading fee. If the price moves
+          far from where you deposited, your share can be worth less than simply holding.
         </p>
-        {exchange.pools.length === 0 && <p>Noch keine Pools vorhanden.</p>}
+        {exchange.pools.length === 0 && <p>No pools yet.</p>}
         <ul className="pools">
           {exchange.pools.map((p) => {
             const token = exchange.tokenOf(p);
@@ -41,7 +41,7 @@ export function PoolsView({ exchange }: { exchange: Exchange }) {
                     {compact(Number(tokens) / 10 ** token.decimals)} {token.symbol} ·{" "}
                     {compact(Number(sol) / 1e9)} SOL
                   </span>
-                  {p.state.refundsEnabled && <span className="badge">Erstattung in MSW</span>}
+                  {p.state.refundsEnabled && <span className="badge">Fees back in MSW</span>}
                 </button>
               </li>
             );
@@ -65,30 +65,30 @@ function CreatePool(props: { exchange: Exchange; onCreated: (address: string) =>
     try {
       mint = new PublicKey(text.trim());
     } catch {
-      return setProblem("Das ist keine gültige Mint-Adresse.");
+      return setProblem("This is not a valid mint address.");
     }
-    if (mint.equals(SOL.mint)) return setProblem("SOL ist in jedem Pool schon die Gegenseite.");
+    if (mint.equals(SOL.mint)) return setProblem("SOL is already the other side of every pool.");
     const address = poolAddress(mint);
     if (exchange.poolAt(address)) return onCreated(address.toBase58());
     const [token] = await exchange.client.tokens([mint]);
-    if (!token) return setProblem("Unter dieser Adresse gibt es keinen Token.");
+    if (!token) return setProblem("There is no token at this address.");
     if (await send((user) => exchange.client.createPool(user, token)))
       onCreated(address.toBase58());
   };
 
   return (
     <section className="card wide">
-      <h2>Neuen Markt erstellen</h2>
+      <h2>Create a new market</h2>
       <p className="small">
-        Jeder Token kann gegen SOL gelistet werden. Erstattung und Margin-Handel schaltet das
-        MoonSwap-Team pro Markt frei.
+        Any token can be listed against SOL. Fee refunds and margin trading are enabled per market
+        by the MoonSwap team.
       </p>
       <label className="text">
-        Mint-Adresse des Tokens
+        Mint address of the token
         <input value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} />
       </label>
       <ActionButton disabled={!text.trim()} busy={busy} onClick={() => void create()}>
-        Markt erstellen
+        Create market
       </ActionButton>
       {problem && (
         <p className="notice error" role="alert">
@@ -170,21 +170,21 @@ function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void 
     <>
       <section className="card">
         <button type="button" className="link" onClick={onBack}>
-          ← Alle Pools
+          ← All pools
         </button>
         <h1>{token.symbol} / SOL</h1>
         {isEmpty && (
-          <p className="small">Der Pool ist leer: Deine erste Einlage legt den Preis fest.</p>
+          <p className="small">The pool is empty: your first deposit sets the price.</p>
         )}
         <AmountField
-          label={`${token.symbol} einzahlen`}
+          label={`Deposit ${token.symbol}`}
           value={tokenText}
           onChange={(v) => edit("token", v)}
           unit={token.symbol}
           balance={{ amount: balanceOf(token), token }}
         />
         <AmountField
-          label="SOL einzahlen"
+          label="Deposit SOL"
           value={solText}
           onChange={(v) => edit("sol", v)}
           unit="SOL"
@@ -195,16 +195,16 @@ function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void 
           busy={adding.busy}
           onClick={() => void add()}
         >
-          {lacking ? `Nicht genug ${lacking.symbol}` : "Liquidität hinzufügen"}
+          {lacking ? `Not enough ${lacking.symbol}` : "Add liquidity"}
         </ActionButton>
         <StatusMessage status={adding.status} />
       </section>
       {(shares > 0n || removing.status.kind !== "idle") && (
         <section className="card">
-          <h2>Deine Einlage</h2>
-          {supply > 0n && <p>{percent(Number(shares) / Number(supply))} des Pools</p>}
+          <h2>Your share</h2>
+          {supply > 0n && <p>{percent(Number(shares) / Number(supply))} of the pool</p>}
           <label className="text">
-            Anteil abziehen: {share} %
+            Withdraw: {share}%
             <input
               type="range"
               min={1}
@@ -215,8 +215,8 @@ function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void 
           </label>
           <Rows
             rows={[
-              ["Du erhältst", `${display(outTokens, token.decimals)} ${token.symbol}`],
-              ["und", `${display(outSol, 9)} SOL`],
+              ["You receive", `${display(outTokens, token.decimals)} ${token.symbol}`],
+              ["and", `${display(outSol, 9)} SOL`],
             ]}
           />
           <ActionButton
@@ -234,7 +234,7 @@ function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void 
               )
             }
           >
-            Liquidität abziehen
+            Remove liquidity
           </ActionButton>
           <StatusMessage status={removing.status} />
         </section>

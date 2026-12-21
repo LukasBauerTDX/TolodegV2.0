@@ -8,26 +8,30 @@ pub enum MoonSwapError {
     ZeroAmount,
     #[msg("Result is worse than the slippage limit")]
     SlippageExceeded,
-    #[msg("Pool does not have enough liquidity")]
+    #[msg("Not enough liquidity")]
     InsufficientLiquidity,
-    #[msg("Mints must be passed in ascending order and differ")]
-    InvalidMintOrder,
-    #[msg("Mint does not belong to this pool")]
+    #[msg("Every pool pairs a token with SOL; SOL itself cannot be the token")]
     InvalidMint,
-    #[msg("Vault does not belong to this pool")]
-    InvalidVault,
     #[msg("Mint uses a Token-2022 extension that pools cannot support safely")]
     UnsupportedMintExtension,
     #[msg("MSW must have a fixed supply: revoke mint and freeze authority first")]
     MintNotFixedSupply,
     #[msg("Only the program's upgrade authority may initialize MoonSwap")]
     NotUpgradeAuthority,
-    #[msg("Signer is not the admin")]
+    #[msg("Signer is not allowed to do this")]
     Unauthorized,
     #[msg("Configuration value is out of range")]
     InvalidConfig,
-    #[msg("The reference pool must be the MSW/WSOL pool")]
+    #[msg("The reference pool must be the MSW/SOL pool")]
     InvalidReferencePool,
-    #[msg("The two hops do not share an intermediate token")]
-    InvalidRoute,
+    #[msg("Margin trading is not enabled for this pool")]
+    MarginDisabled,
+    #[msg("Leverage is too high")]
+    LeverageTooHigh,
+    #[msg("The margin limit of this pool is reached")]
+    OpenInterestExceeded,
+    #[msg("Price is too far from its recent average, try again shortly")]
+    PriceDeviation,
+    #[msg("Neither liquidation nor stop/take-profit price is reached")]
+    TriggerNotReached,
 }

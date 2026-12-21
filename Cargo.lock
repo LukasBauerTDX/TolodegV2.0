@@ -1894,7 +1894,6 @@ dependencies = [
  "litesvm",
  "solana-account",
  "solana-clock 3.2.1",
- "solana-instructions-sysvar 3.0.1",
  "solana-keypair",
  "solana-message",
  "solana-sdk-ids",

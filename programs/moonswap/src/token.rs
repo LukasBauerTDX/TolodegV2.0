@@ -7,7 +7,7 @@ use anchor_spl::{
         self,
         extension::{BaseStateWithExtensions, ExtensionType, StateWithExtensions},
     },
-    token_interface::{self, Mint, TokenAccount, TransferChecked},
+    token_interface::{self, CloseAccount, Mint, TokenAccount, TransferChecked},
 };
 
 /// Extensions that can take tokens out of a vault (permanent delegate), change the
@@ -62,4 +62,23 @@ pub fn transfer<'info>(
         amount,
         mint.decimals,
     )
+}
+
+/// Closes a token account; wrapped SOL and rent arrive at `destination` as lamports.
+pub fn close<'info>(
+    account: &InterfaceAccount<'info, TokenAccount>,
+    destination: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    signer_seeds: &[&[&[u8]]],
+) -> Result<()> {
+    let token_program = *account.to_account_info().owner;
+    token_interface::close_account(CpiContext::new_with_signer(
+        token_program,
+        CloseAccount {
+            account: account.to_account_info(),
+            destination,
+            authority,
+        },
+        signer_seeds,
+    ))
 }

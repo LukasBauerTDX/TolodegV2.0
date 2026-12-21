@@ -1,143 +1,209 @@
-// End-to-end check of the TypeScript client against a local validator:
+// End-to-end check of client, keeper and indexer against a local validator:
 //   npm run localnet    (first terminal)
-//   TWAP_WINDOW=60 npm run setup && npm run test:e2e
-import { NATIVE_MINT, createMint, mintTo, getOrCreateAssociatedTokenAccount } from "@solana/spl-token";
-import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+//   npm run setup && npm run test:e2e
+import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  CONFIG,
+  lamportsToTokens,
+  quoteExactIn,
+  spotPrice,
+  tokensToLamports,
+  withSlippage,
+} from "../app/src/lib/math.ts";
+import {
   MoonSwapClient,
   REWARD_VAULT,
-  estimateReward,
-  feesOf,
-  findRoute,
-  lpMintAddress,
+  SOL,
+  estimateRefund,
+  feeBps,
+  quoteTwoHop,
+  reservesOf,
+  shareMintAddress,
+  viewPosition,
   type Token,
 } from "../app/src/lib/moonswap.ts";
-import { RPC_URL, connect, loadWallet, send } from "./common.ts";
+import { RPC_URL, connect, loadWallet, requireLocalnet, send } from "./common.ts";
+import { ONE_SOL, UNIT, listToken } from "./market.ts";
 
-if (!/127\.0\.0\.1|localhost/.test(RPC_URL)) throw new Error("Nur für das lokale Netz gedacht");
+requireLocalnet();
+const PORT = 8799;
 const connection = await connect();
 const admin = loadWallet();
 const client = new MoonSwapClient(connection);
 const config = (await client.config())!;
-const SOL = BigInt(LAMPORTS_PER_SOL);
+const [msw] = await client.tokens([config.mswMint]);
+assert(msw);
+assert.deepEqual([msw.symbol, msw.name], ["MSW", "MoonSwap"]);
 
-// Two test tokens, each with a rewarded SOL pool.
-const tokens: Token[] = [];
-for (let i = 0; i < 2; i++) {
-  const mint = await createMint(connection, admin, admin.publicKey, null, 6);
-  const account = await getOrCreateAssociatedTokenAccount(connection, admin, mint, admin.publicKey);
-  await mintTo(connection, admin, mint, account.address, admin, 1_000_000_000_000n);
-  const [token, sol] = await client.tokens([mint, NATIVE_MINT]);
-  assert(token && sol);
-  await send(connection, admin, await client.createPool(admin.publicKey, token, sol));
-  await send(
-    connection,
-    admin,
-    await client.addLiquidity(admin.publicKey, token, sol, 100_000_000_000n, 100n * SOL, [0n, 0n], 0n),
-  );
-  const pool = (await client.pool(mint, NATIVE_MINT))!;
+const listing = { poolTokens: 100_000n, poolSol: 1_000n };
+const token = await listToken(connection, client, admin, { ...listing, name: "A", symbol: "AAA" });
+const other = await listToken(connection, client, admin, { ...listing, name: "B", symbol: "BBB" });
+
+/** Wallet that only owns SOL. */
+async function newWallet(sol: bigint): Promise<Keypair> {
+  const wallet = Keypair.generate();
   await send(connection, admin, [
-    await client.program.methods
-      .setPoolRewards(true)
-      .accountsStrict({ admin: admin.publicKey, config: CONFIG, pool: pool.address })
-      .instruction(),
+    SystemProgram.transfer({
+      fromPubkey: admin.publicKey,
+      toPubkey: wallet.publicKey,
+      lamports: sol * ONE_SOL,
+    }),
   ]);
-  tokens.push(token);
+  return wallet;
 }
-const [msw, sol] = await client.tokens([config.mswMint, NATIVE_MINT]);
-assert(msw && sol);
-assert.equal(msw.symbol, "MSW");
-assert.equal(msw.name, "MoonSwap");
 
-// A user that has never touched MoonSwap and only owns SOL.
-const user = Keypair.generate();
-await send(connection, admin, [
-  SystemProgram.transfer({
-    fromPubkey: admin.publicKey,
-    toPubkey: user.publicKey,
-    lamports: 10n * SOL,
+const user = await newWallet(100n);
+const me = user.publicKey;
+const balance = (t: Token) => client.balance(me, t);
+
+const dir = mkdtempSync(join(tmpdir(), "moonswap-e2e-"));
+writeFileSync(join(dir, "keeper.json"), JSON.stringify([...(await newWallet(5n)).secretKey]));
+const env = { ...process.env, RPC_URL, PORT: String(PORT), DB: join(dir, "trades.db") };
+const services = ["indexer", "keeper"].map((name) =>
+  spawn(process.execPath, ["--import", "tsx", `services/${name}.ts`], {
+    env: { ...env, WALLET: join(dir, "keeper.json") },
+    stdio: ["ignore", "inherit", "inherit"],
   }),
-]);
-
-// Rewards need one full price window.
-for (let i = 0; ; i++) {
-  const reference = (await client.pool(msw.mint, NATIVE_MINT))!;
-  const window = config.params.twapWindowSecs.toNumber();
-  const slot = await connection.getSlot("confirmed");
-  const now = (await connection.getBlockTime(slot))!;
-  const { twapA, windowStart } = reference.state.oracle;
-  if (!twapA.isZero() || now - windowStart.toNumber() > window + 2) break;
-  if (i === 0) console.log(`warte auf das Preisfenster (${window} s) ...`);
-  await new Promise((r) => setTimeout(r, 2_000));
-}
-
-async function trade(tokenIn: Token, tokenOut: Token, amountIn: bigint) {
-  const pools = await client.pools();
-  const current = (await client.config())!;
-  const route = findRoute(pools, tokenIn.mint, tokenOut.mint, amountIn, feesOf(current));
-  assert(route, "no route");
-  const vault = await client.tokenBalance(REWARD_VAULT);
-  const expected = estimateReward(route, pools, current, vault);
-  const before = await client.balance(user.publicKey, tokenOut);
-  const mswBefore = await client.balance(user.publicKey, msw!);
-  const ixs = await client.swap(
-    user.publicKey, route, tokenIn, tokenOut, route.amountOut, current, pools, msw!,
-  );
-  const tx = new Transaction().add(...ixs);
-  tx.feePayer = user.publicKey;
-  tx.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
-  const size = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
-  const signature = await send(connection, user, ixs);
-  const received = (await client.balance(user.publicKey, tokenOut)) - before;
-  const reward = (await client.balance(user.publicKey, msw!)) - mswBefore;
-  const fee = (await connection.getTransaction(signature, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  }))!.meta!.fee;
-  console.log({
-    trade: `${tokenIn.symbol} -> ${tokenOut.symbol}`,
-    hops: route.pools.length,
-    quoted: route.amountOut,
-    received,
-    reward,
-    expected,
-    fee,
-    txBytes: size,
-  });
-  return { route, received, reward, expected };
-}
-
-const close = (a: bigint, b: bigint) => {
-  const diff = a > b ? a - b : b - a;
-  assert(b > 0n && diff * 1_000n <= b, `${a} is not close to ${b}`);
-};
-
-const [t1, t2] = tokens as [Token, Token];
-const buy = await trade(sol, t1, SOL);
-assert.equal(buy.received, buy.route.amountOut, "quote must match the chain exactly");
-close(buy.reward, buy.expected);
-
-const hop = await trade(t1, t2, buy.received);
-assert.equal(hop.route.pools.length, 2);
-assert.equal(hop.received, hop.route.amountOut);
-close(hop.reward, hop.expected);
-
-await trade(t2, sol, hop.received);
-
-// Withdraw everything that was deposited.
-const pool = (await client.pool(t1.mint, NATIVE_MINT))!;
-const lp: Pick<Token, "mint" | "program"> = {
-  mint: lpMintAddress(pool.address),
-  program: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
-};
-const shares = await client.balance(admin.publicKey, lp);
-await send(connection, admin, await client.removeLiquidity(admin.publicKey, t1, sol, shares, 1n, 1n));
-assert.equal(await client.balance(admin.publicKey, lp), 0n);
-await send(
-  connection,
-  admin,
-  await client.collectProtocolFees(admin.publicKey, t1, sol, config.params.treasury),
 );
-console.log("e2e ok");
+
+async function run(ixs: TransactionInstruction[]) {
+  const tx = new Transaction({ feePayer: me, recentBlockhash: me.toBase58() }).add(...ixs);
+  const size = tx.serialize({ requireAllSignatures: false, verifySignatures: false }).length;
+  assert(size <= 1_232);
+  await send(connection, user, ixs);
+  return size;
+}
+async function until(what: string, done: () => Promise<boolean>) {
+  const start = Date.now();
+  while (!(await done())) {
+    assert(Date.now() - start < 120_000, `timeout: ${what}`);
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+  console.log(`${what}: ${Math.round((Date.now() - start) / 1_000)} s`);
+}
+/** Within `permille` thousandths. */
+function close(a: bigint, b: bigint, permille = 1n) {
+  const diff = a > b ? a - b : b - a;
+  assert(b > 0n && diff * 1_000n <= b * permille, `${a} is not close to ${b}`);
+}
+const pool = async (t = token) => (await client.pool(t.mint))!;
+
+async function market(isBuy: boolean, amountIn: bigint) {
+  const [p, pools, vault] = [
+    await pool(),
+    await client.pools(),
+    await client.tokenBalance(REWARD_VAULT),
+  ];
+  const quote = quoteExactIn(isBuy, amountIn, reservesOf(p), feeBps(config))!;
+  const refund = estimateRefund(quote.fee, p, pools, (await client.config())!, vault);
+  const before = [await balance(token), await balance(msw!)];
+  const bytes = await run(await client.swap(me, token, isBuy, quote, 0n, config, msw!));
+  const tokens = (await balance(token)) - before[0]!;
+  assert.equal(tokens, isBuy ? quote.token : -quote.token, "quote must match the chain");
+  const msgain = (await balance(msw!)) - before[1]!;
+  close(msgain, refund);
+  console.log({ side: isBuy ? "buy" : "sell", ...quote, msgain, bytes });
+}
+
+try {
+  await market(true, 5n * ONE_SOL);
+  await market(false, 100n * UNIT);
+
+  // token -> SOL -> token
+  const hop = quoteTwoHop(await pool(), await pool(other), 50n * UNIT, feeBps(config))!;
+  const out = hop.second.token;
+  await run(await client.swapTwoHop(me, token, other, 50n * UNIT, out, config, msw));
+  assert.equal(await balance(other), out);
+
+  // A limit order that is good right away, one that has to wait and is cancelled.
+  const price = spotPrice(reservesOf(await pool()));
+  const before = await balance(token);
+  const minimum = lamportsToTokens(ONE_SOL, (price * 101n) / 100n);
+  await run(await client.placeOrder(me, token, true, ONE_SOL, minimum, 0n, msw));
+  await run(await client.placeOrder(me, token, true, ONE_SOL, minimum * 2n, 0n, msw));
+  await until("keeper executes the limit order", async () => (await client.orders(me)).length === 1);
+  assert((await balance(token)) >= before + minimum);
+  const solBefore = await balance(SOL);
+  await run(await client.cancelOrder((await client.orders(me))[0]!, token));
+  assert((await balance(SOL)) > solBefore + ONE_SOL);
+
+  // Long and short: the predicted equity is what closing really pays out.
+  for (const isLong of [true, false]) {
+    const now = spotPrice(reservesOf(await pool()));
+    const size = 10n * ONE_SOL;
+    const params = {
+      isLong,
+      collateral: 5n * ONE_SOL,
+      borrow: isLong ? size - 5n * ONE_SOL : lamportsToTokens(size, now),
+      minAmountOut: withSlippage(isLong ? lamportsToTokens(size, now) : size, 200n),
+      takeProfit: 0n,
+      stopLoss: 0n,
+    };
+    const bytes = await run(await client.openPosition(me, token, params, config, msw));
+    const [position] = await client.positions(me);
+    const lend = (await client.lendPools()).find((l) =>
+      l.state.mint.equals(isLong ? SOL.mint : token.mint),
+    )!;
+    const view = viewPosition(position!, await pool(), lend, config);
+    assert(!view.isLiquidatable);
+    assert(isLong ? view.liquidationPrice < now : view.liquidationPrice > now);
+    const wallet = await balance(SOL);
+    const ixs = await client.closePosition(me, position!, token, 0n, config, msw);
+    const rent = await connection.getMinimumBalanceForRentExemption(0);
+    await run(ixs);
+    const received = (await balance(SOL)) - wallet;
+    // Rent of three accounts and the unused tip come back on top.
+    assert(received > view.equity && received < view.equity + 20n * BigInt(rent), `${received}`);
+    console.log({ isLong, equity: view.equity, received, leverage: view.leverage, bytes });
+  }
+
+  // The keeper takes profit once the price has moved far enough for long enough.
+  const start = spotPrice(reservesOf(await pool()));
+  const targets = { takeProfit: (start * 104n) / 100n, stopLoss: start / 2n };
+  const long = { isLong: true, collateral: ONE_SOL, borrow: ONE_SOL, minAmountOut: 0n, ...targets };
+  await run(await client.openPosition(me, token, long, config, msw));
+  const push = quoteExactIn(true, 40n * ONE_SOL, reservesOf(await pool()), feeBps(config))!;
+  await send(connection, admin, await client.swap(admin.publicKey, token, true, push, 0n, config, msw));
+  // Meanwhile a crash of the other token liquidates a long with the highest leverage.
+  const risky = { isLong: true, collateral: ONE_SOL, borrow: 4n * ONE_SOL, minAmountOut: 0n };
+  const none = { takeProfit: 0n, stopLoss: 0n };
+  await run(await client.openPosition(me, other, { ...risky, ...none }, config, msw));
+  const crash = quoteExactIn(false, 8_500n * UNIT, reservesOf(await pool(other)), feeBps(config))!;
+  await send(connection, admin, await client.swap(admin.publicKey, other, false, crash, 0n, config, msw));
+  await until("keeper takes profit and liquidates", async () => {
+    return (await client.positions(me)).length === 0;
+  });
+
+  // Lending
+  await run(await client.lend(me, SOL, 2n * ONE_SOL));
+  const shares = await balance({
+    ...SOL,
+    mint: shareMintAddress(SOL.mint),
+    program: TOKEN_PROGRAM_ID,
+  });
+  const beforeWithdraw = await balance(SOL);
+  await run(await client.withdraw(me, SOL, shares));
+  close((await balance(SOL)) - beforeWithdraw, 2n * ONE_SOL, 2n);
+
+  // Price history: 2 swaps, 1 hop, 1 order, 2 x open/close, 1 open, 1 push, 1 close = 11
+  const address = (await pool()).address.toBase58();
+  const get = async (path: string) => (await fetch(`http://127.0.0.1:${PORT}${path}`)).json();
+  await until("indexer has all trades", async () => {
+    return (await get(`/trades?pool=${address}`)).length === 11;
+  });
+  const candles = await get(`/candles?pool=${address}&interval=60`);
+  const spot = Number(tokensToLamports(UNIT, spotPrice(reservesOf(await pool())))) / Number(UNIT);
+  assert(Math.abs(candles.at(-1).close / spot - 1) < 1e-4);
+  assert(candles.every((c: any, i: number) => i === 0 || c.time === candles[i - 1].time + 60));
+  assert((await get("/stats"))[address].volume > Number(60n * ONE_SOL));
+  const mine = await get(`/trades?trader=${me.toBase58()}`);
+  assert.equal(mine.filter((t: any) => t.kind === "liquidation").length, 1);
+  console.log("e2e ok");
+} finally {
+  for (const service of services) service.kill();
+}

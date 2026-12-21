@@ -1,75 +1,87 @@
-import { NATIVE_MINT } from "@solana/spl-token";
-import { useMemo, useState } from "react";
-import { parseAmount, withSlippage } from "../lib/math.ts";
+import { useState } from "react";
+import { display, editable, percent } from "../lib/format.ts";
+import { parseAmount, quoteExactIn, spotPrice, withSlippage } from "../lib/math.ts";
+import { SOL, feeBps, quoteTwoHop, reservesOf, type Token } from "../lib/moonswap.ts";
+import { useBalances, useSend, type Exchange } from "../lib/useMoonSwap.ts";
 import {
-  NETWORK_FEE_LAMPORTS,
-  estimateReward,
-  feesOf,
-  findRoute,
-  type MoonSwapClient,
-} from "../lib/moonswap.ts";
-import { useBalances, useSend, type Market } from "../lib/useMoonSwap.ts";
-import { ActionButton, AmountField, StatusMessage, TokenSelect, display, editable, percent } from "./ui.tsx";
+  ActionButton,
+  AmountField,
+  FeeRefund,
+  NetworkFee,
+  Rows,
+  StatusMessage,
+  TokenSelect,
+  spendable,
+} from "./ui.tsx";
 
-/** Stays in the wallet for fees and new token accounts when "Max" is used on SOL. */
-const SOL_RESERVE = 10_000_000n;
-const SLIPPAGE_OPTIONS = [10n, 50n, 100n, 300n];
+const SLIPPAGE = 50n;
 
-export function SwapView(props: {
-  client: MoonSwapClient;
-  market: Market;
-  refresh: () => Promise<void>;
-}) {
-  const { client, market, refresh } = props;
-  const { config, pools, tokens, msw } = market;
-  const [mintIn, setMintIn] = useState(NATIVE_MINT.toBase58());
-  const [mintOut, setMintOut] = useState(msw.mint.toBase58());
+/** Simple exchange of any token for any other. */
+export function SwapView({ exchange }: { exchange: Exchange }) {
+  const { client, config, pools, tokens, msw } = exchange;
+  const [mints, setMints] = useState([SOL.mint.toBase58(), msw.mint.toBase58()]);
   const [text, setText] = useState("");
-  const [slippage, setSlippage] = useState(50n);
-  const { status, send, reset } = useSend(refresh);
+  const { status, send, busy, reset } = useSend(exchange.refresh);
+  const find = (mint: string | undefined) => tokens.find((t) => t.mint.toBase58() === mint);
+  const from = find(mints[0]) ?? SOL;
+  const to = find(mints[1]) ?? tokens.find((t) => t !== from) ?? SOL;
+  const balanceOf = useBalances(client, [from, to], exchange.version);
+  const poolOf = (token: Token) => pools.find((p) => p.state.tokenMint.equals(token.mint));
 
-  const list = [...tokens.values()];
-  const tokenIn = tokens.get(mintIn)!;
-  const tokenOut = tokens.get(mintOut)!;
-  const balances = useBalances(client, [tokenIn, tokenOut], market);
-  const balanceIn = balances.get(mintIn);
-  const amountIn = parseAmount(text, tokenIn.decimals);
+  const amount = parseAmount(text, from.decimals);
+  const fee = feeBps(config);
+  const [first, second] = [poolOf(from), poolOf(to)];
+  let trades: Parameters<typeof FeeRefund>[0]["trades"] = [];
+  if (amount && from === SOL && second) {
+    const quote = quoteExactIn(true, amount, reservesOf(second), fee);
+    if (quote) trades = [{ quote, pool: second }];
+  } else if (amount && to === SOL && first) {
+    const quote = quoteExactIn(false, amount, reservesOf(first), fee);
+    if (quote) trades = [{ quote, pool: first }];
+  } else if (amount && first && second && first !== second) {
+    const hop = quoteTwoHop(first, second, amount, fee);
+    if (hop)
+      trades = [
+        { quote: hop.first, pool: first },
+        { quote: hop.second, pool: second },
+      ];
+  }
+  const last = trades.at(-1)?.quote;
+  const output = last && (to === SOL ? last.sol : last.token);
+  // Output compared with a tiny trade at the current prices.
+  const ideal = trades.reduce((value, { quote, pool }) => {
+    const price = Number(spotPrice(reservesOf(pool))) / 2 ** 64;
+    return pool === second && to !== SOL
+      ? (value * (1 - Number(quote.fee) / Number(quote.sol))) / price
+      : value * price * (1 - Number(quote.fee) / Number(quote.sol + quote.fee));
+  }, Number(amount ?? 0n));
+  const impact = output ? 1 - Number(output) / ideal : 0;
 
-  const route = useMemo(
-    () =>
-      amountIn ? findRoute(pools, tokenIn.mint, tokenOut.mint, amountIn, feesOf(config)) : null,
-    [amountIn, pools, tokenIn, tokenOut, config],
-  );
-  const reward = route ? estimateReward(route, pools, config, market.rewardVault) : 0n;
-  const minimum = route ? withSlippage(route.amountOut, slippage) : 0n;
-
-  // Large amounts need fewer decimals to fit; the exact minimum is listed below.
-  const outDigits = route && route.amountOut >= 1_000n * 10n ** BigInt(tokenOut.decimals) ? 2 : 6;
-
-  const choose = (side: "in" | "out", mint: string) => {
+  const balance = balanceOf(from);
+  const lacking = amount !== null && balance !== undefined && amount > balance;
+  const choose = (side: 0 | 1, mint: string) => {
     reset();
-    // Picking the token of the other side swaps both.
-    if (mint === (side === "in" ? mintOut : mintIn)) return flip();
-    (side === "in" ? setMintIn : setMintOut)(mint);
+    const other = mints[1 - side];
+    const next = [...mints];
+    // Choosing the token of the other side swaps the two.
+    if (other === mint) next[1 - side] = mints[side]!;
+    next[side] = mint;
+    setMints(next);
   };
-  const flip = () => {
-    reset();
-    setMintIn(mintOut);
-    setMintOut(mintIn);
-    setText("");
-  };
-
-  let problem: string | null = null;
-  if (!text) problem = "Betrag eingeben";
-  else if (!amountIn) problem = "Ungültiger Betrag";
-  else if (!route) problem = "Keine Route mit Liquidität";
-  else if (balanceIn !== undefined && amountIn > balanceIn)
-    problem = `Nicht genug ${tokenIn.symbol}`;
-
-  const swap = async () => {
-    if (!route) return;
+  const submit = async () => {
+    if (!amount || !output) return;
     const ok = await send((user) =>
-      client.swap(user, route, tokenIn, tokenOut, minimum, config, pools, msw),
+      trades.length === 2
+        ? client.swapTwoHop(user, from, to, amount, withSlippage(output, SLIPPAGE), config, msw)
+        : client.swap(
+            user,
+            from === SOL ? to : from,
+            from === SOL,
+            trades[0]!.quote,
+            SLIPPAGE,
+            config,
+            msw,
+          ),
     );
     if (ok) setText("");
   };
@@ -84,101 +96,51 @@ export function SwapView(props: {
           reset();
           setText(value);
         }}
-        token={
-          <TokenSelect
-            label="Token, den du gibst"
-            tokens={list}
-            value={tokenIn}
-            onChange={(m) => choose("in", m)}
-          />
+        unit={
+          <TokenSelect label="Token geben" tokens={tokens} value={from} onChange={(m) => choose(0, m)} />
         }
-        balance={
-          balanceIn === undefined
-            ? undefined
-            : {
-                amount: balanceIn,
-                decimals: tokenIn.decimals,
-                onMax: () => {
-                  const reserve = tokenIn.mint.equals(NATIVE_MINT) ? SOL_RESERVE : 0n;
-                  const max = balanceIn > reserve ? balanceIn - reserve : 0n;
-                  setText(editable(max, tokenIn.decimals));
-                },
-              }
-        }
+        balance={{
+          amount: balance,
+          token: from,
+          onMax: () => setText(editable(spendable(from, balance!), from.decimals)),
+        }}
       />
-      <button type="button" className="flip" aria-label="Richtung umkehren" onClick={flip}>
+      <button
+        type="button"
+        className="flip"
+        aria-label="Richtung wechseln"
+        onClick={() => choose(0, to.mint.toBase58())}
+      >
         ↓
       </button>
       <AmountField
         label="Du erhältst"
-        value={route ? editable(route.amountOut, tokenOut.decimals, outDigits) : ""}
-        token={
-          <TokenSelect
-            label="Token, den du erhältst"
-            tokens={list}
-            value={tokenOut}
-            onChange={(m) => choose("out", m)}
-          />
+        value={output ? display(output, to.decimals) : ""}
+        unit={
+          <TokenSelect label="Token erhalten" tokens={tokens} value={to} onChange={(m) => choose(1, m)} />
         }
-        balance={
-          balances.has(mintOut)
-            ? { amount: balances.get(mintOut)!, decimals: tokenOut.decimals }
-            : undefined
-        }
+        balance={{ amount: balanceOf(to), token: to }}
       />
-
-      {route && (
+      {output && (
         <>
-          <div className="reward">
-            <span>MSW-Reward (geschätzt)</span>
-            <strong>{reward > 0n ? `+${display(reward, msw.decimals)} MSW` : "keiner"}</strong>
-          </div>
-          <dl>
-            {route.mints.length > 2 && (
-              <div>
-                <dt>Route</dt>
-                <dd>
-                  {route.mints.map((m) => tokens.get(m.toBase58())?.symbol ?? "?").join(" → ")}
-                </dd>
-              </div>
-            )}
-            <div>
-              <dt>Mindestens</dt>
-              <dd>
-                {display(minimum, tokenOut.decimals)} {tokenOut.symbol}
-              </dd>
-            </div>
-            <div className={route.priceImpact > 0.05 ? "warn" : ""}>
-              <dt>Preiseinfluss inkl. Gebühren</dt>
-              <dd>{percent(route.priceImpact)}</dd>
-            </div>
-            <div>
-              <dt>Netzwerkgebühr</dt>
-              <dd>{display(NETWORK_FEE_LAMPORTS, 9)} SOL</dd>
-            </div>
-          </dl>
+          <Rows
+            rows={[
+              ["Mindestens", `${display(withSlippage(output, SLIPPAGE), to.decimals)} ${to.symbol}`],
+              impact > 0.03
+                ? ["Preiseinfluss", percent(impact), "warn"]
+                : ["Preiseinfluss", percent(impact)],
+              ["Netzwerkgebühr", <NetworkFee />],
+            ]}
+          />
+          <FeeRefund exchange={exchange} trades={trades} />
         </>
       )}
-      <fieldset>
-        <legend>Slippage-Toleranz</legend>
-        {SLIPPAGE_OPTIONS.map((option) => (
-          <label key={option.toString()}>
-            <input
-              type="radio"
-              name="slippage"
-              checked={option === slippage}
-              onChange={() => setSlippage(option)}
-            />
-            <span>{percent(Number(option) / 10_000)}</span>
-          </label>
-        ))}
-      </fieldset>
-      <ActionButton
-        disabled={problem !== null}
-        busy={status.kind === "pending"}
-        onClick={() => void swap()}
-      >
-        {problem ?? "Tauschen"}
+      <ActionButton disabled={!output || lacking} busy={busy} onClick={() => void submit()}>
+        {lacking
+          ? `Nicht genug ${from.symbol}`
+          : amount && !output
+            ? "Für diesen Betrag gibt es keinen Pool"
+            : "Tauschen"}
       </ActionButton>
       <StatusMessage status={status} />
     </section>

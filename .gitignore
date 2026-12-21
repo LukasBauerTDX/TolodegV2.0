@@ -7,3 +7,6 @@ test-ledger/
 *-keypair.json
 .env.local
 deployments/
+*.db
+*.db-shm
+*.db-wal

@@ -1,9 +1,13 @@
 pub mod admin;
-pub mod create_pool;
+pub mod lending;
 pub mod liquidity;
+pub mod margin;
+pub mod orders;
 pub mod swap;
 
 pub use admin::*;
-pub use create_pool::*;
+pub use lending::*;
 pub use liquidity::*;
+pub use margin::*;
+pub use orders::*;
 pub use swap::*;

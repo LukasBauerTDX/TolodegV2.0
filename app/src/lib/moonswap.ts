@@ -14,23 +14,36 @@ import {
   ComputeBudgetProgram,
   Connection,
   PublicKey,
-  SYSVAR_INSTRUCTIONS_PUBKEY,
   SystemProgram,
   type TransactionInstruction,
 } from "@solana/web3.js";
 import BN from "bn.js";
 import idl from "../idl/moonswap.json" with { type: "json" };
 import type { Moonswap } from "../idl/moonswap.ts";
-import { matchingDeposit, quoteExactIn, withSlippage, type Fees } from "./math.ts";
+import {
+  lamportsToTokens,
+  matchingDeposit,
+  quoteExactIn,
+  solForTokens,
+  spotPrice,
+  tokensToLamports,
+  withSlippage,
+  type Quote,
+  type Reserves,
+} from "./math.ts";
 
-export type PoolState = IdlAccounts<Moonswap>["pool"];
 export type ConfigState = IdlAccounts<Moonswap>["config"];
 export type ConfigParams = IdlTypes<Moonswap>["configParams"];
+type Accounts = IdlAccounts<Moonswap>;
 
-export interface Pool {
+export interface Keyed<T> {
   address: PublicKey;
-  state: PoolState;
+  state: T;
 }
+export type Pool = Keyed<Accounts["pool"]>;
+export type Order = Keyed<Accounts["order"]>;
+export type Position = Keyed<Accounts["position"]>;
+export type LendPool = Keyed<Accounts["lendPool"]>;
 
 export interface Token {
   mint: PublicKey;
@@ -39,154 +52,187 @@ export interface Token {
   symbol: string;
   name: string;
 }
+type TokenRef = Pick<Token, "mint" | "program">;
 
-/** One or two pools leading from `mints[0]` to `mints.at(-1)`. */
-export interface Route {
-  pools: Pool[];
-  mints: PublicKey[];
-  amountIn: bigint;
-  amountOut: bigint;
-  /** Loss against the current mid price including fees, 0..1. */
-  priceImpact: number;
-}
+export const SOL: Token = {
+  mint: NATIVE_MINT,
+  program: TOKEN_PROGRAM_ID,
+  decimals: 9,
+  symbol: "SOL",
+  name: "Solana",
+};
 
 export const PROGRAM_ID = new PublicKey(idl.address);
 const METAPLEX_ID = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
-const COMPUTE_UNIT_LIMIT = 200_000;
-export const PRIORITY_MICRO_LAMPORTS = 10_000;
+const COMPUTE_UNIT_LIMIT = 250_000;
+const PRIORITY_MICRO_LAMPORTS = 10_000;
+/** Base fee plus priority fee of a transaction built here. */
 export const NETWORK_FEE_LAMPORTS =
   5_000n + BigInt((COMPUTE_UNIT_LIMIT * PRIORITY_MICRO_LAMPORTS) / 1_000_000);
 
+// See programs/moonswap/src/constants.rs
+export const MIN_COLLATERAL = 10_000_000n;
+export const MAX_OPEN_INTEREST_BPS = 1_000n;
+const BORROW_BASE = 0.05;
+const BORROW_SLOPE = 0.45;
+const SECONDS_PER_YEAR = 31_536_000;
+const MINIMUM_LIQUIDITY = 1_000n;
+
 const seed = (s: string) => Buffer.from(s);
 const pda = (...seeds: Buffer[]) => PublicKey.findProgramAddressSync(seeds, PROGRAM_ID)[0];
+const u64 = (n: bigint) => {
+  const buffer = Buffer.alloc(8);
+  buffer.writeBigUInt64LE(n);
+  return buffer;
+};
 
 export const CONFIG = pda(seed("config"));
 export const REWARD_VAULT = pda(seed("reward_vault"));
-
-export function sortMints(x: PublicKey, y: PublicKey): [PublicKey, PublicKey] {
-  return Buffer.compare(x.toBuffer(), y.toBuffer()) < 0 ? [x, y] : [y, x];
-}
-export function poolAddress(x: PublicKey, y: PublicKey): PublicKey {
-  const [a, b] = sortMints(x, y);
-  return pda(seed("pool"), a.toBuffer(), b.toBuffer());
-}
+export const poolAddress = (token: PublicKey) => pda(seed("pool"), token.toBuffer());
 const vaultAddress = (pool: PublicKey, mint: PublicKey) =>
   pda(seed("vault"), pool.toBuffer(), mint.toBuffer());
 export const lpMintAddress = (pool: PublicKey) => pda(seed("lp_mint"), pool.toBuffer());
-
-const big = (n: BN) => BigInt(n.toString());
-const bn = (n: bigint) => new BN(n.toString());
-
-export function reservesFrom(pool: PoolState, mintIn: PublicKey): [bigint, bigint] {
-  const [a, b] = [big(pool.reserveA), big(pool.reserveB)];
-  return pool.mintA.equals(mintIn) ? [a, b] : [b, a];
-}
-export const hasMint = (pool: PoolState, mint: PublicKey) =>
-  pool.mintA.equals(mint) || pool.mintB.equals(mint);
-const otherMint = (pool: PoolState, mint: PublicKey) =>
-  pool.mintA.equals(mint) ? pool.mintB : pool.mintA;
-
-export const feesOf = (config: ConfigState): Fees => ({
-  lpFeeBps: BigInt(config.params.lpFeeBps),
-  protocolFeeBps: BigInt(config.params.protocolFeeBps),
+export const lendPoolAddress = (mint: PublicKey) => pda(seed("lend"), mint.toBuffer());
+const lendVaultAddress = (mint: PublicKey) =>
+  pda(seed("lend_vault"), lendPoolAddress(mint).toBuffer());
+export const shareMintAddress = (mint: PublicKey) =>
+  pda(seed("share_mint"), lendPoolAddress(mint).toBuffer());
+const orderAddress = (owner: PublicKey, id: bigint) =>
+  pda(seed("order"), owner.toBuffer(), u64(id));
+const positionAddress = (owner: PublicKey, id: bigint) =>
+  pda(seed("position"), owner.toBuffer(), u64(id));
+const escrows = (account: PublicKey) => ({
+  escrowToken: pda(seed("escrow_token"), account.toBuffer()),
+  escrowSol: pda(seed("escrow_sol"), account.toBuffer()),
 });
 
-/** Best direct or two-hop route, or null if there is none with liquidity. */
-export function findRoute(
-  pools: Pool[],
-  mintIn: PublicKey,
-  mintOut: PublicKey,
-  amountIn: bigint,
-  fees: Fees,
-): Route | null {
-  const candidates: { pools: Pool[]; mints: PublicKey[] }[] = [];
-  for (const first of pools) {
-    if (!hasMint(first.state, mintIn)) continue;
-    const mid = otherMint(first.state, mintIn);
-    if (mid.equals(mintOut)) {
-      candidates.push({ pools: [first], mints: [mintIn, mintOut] });
-      continue;
-    }
-    const second = pools.find((p) => hasMint(p.state, mid) && hasMint(p.state, mintOut));
-    if (second) candidates.push({ pools: [first, second], mints: [mintIn, mid, mintOut] });
-  }
+export const big = (n: BN) => BigInt(n.toString());
+const bn = (n: bigint) => new BN(n.toString());
+/** Unique per owner is enough. */
+const newId = () => BigInt(Date.now()) * 1_000n + BigInt(Math.floor(Math.random() * 1_000));
 
-  let best: Route | null = null;
-  for (const { pools: hops, mints } of candidates) {
-    let amountOut = amountIn;
-    let ideal = Number(amountIn);
-    hops.forEach((pool, i) => {
-      const [reserveIn, reserveOut] = reservesFrom(pool.state, mints[i]!);
-      ideal *= Number(reserveOut) / Number(reserveIn);
-      amountOut = quoteExactIn(amountOut, reserveIn, reserveOut, fees);
-    });
-    if (amountOut > (best?.amountOut ?? 0n)) {
-      best = { pools: hops, mints, amountIn, amountOut, priceImpact: 1 - Number(amountOut) / ideal };
-    }
-  }
-  return best;
+export function ata(owner: PublicKey, token: TokenRef): PublicKey {
+  // Off-curve owners are allowed so that a multisig can be the treasury.
+  return getAssociatedTokenAddressSync(token.mint, owner, true, token.program);
 }
 
-/** Vetted X/WSOL pool that prices orders containing neither WSOL nor MSW. */
-function volumePoolFor(route: Route, pools: Pool[], msw: PublicKey): Pool | null {
-  if (route.mints.some((m) => m.equals(NATIVE_MINT) || m.equals(msw))) return null;
-  return (
-    pools.find(
-      ({ state }) =>
-        state.rewardsEnabled &&
-        hasMint(state, NATIVE_MINT) &&
-        route.mints.some((m) => hasMint(state, m)),
-    ) ?? null
-  );
+// --- calculations -----------------------------------------------------------
+
+export const reservesOf = (pool: Pool): Reserves => ({
+  sol: big(pool.state.reserveSol),
+  token: big(pool.state.reserveToken),
+});
+export const feeBps = (config: ConfigState) =>
+  BigInt(config.params.lpFeeBps + config.params.protocolFeeBps);
+
+export function remainingToday(config: ConfigState, now = Date.now() / 1000): bigint {
+  const sameDay = config.refundDay.toNumber() === Math.floor(now / 86_400);
+  const left = big(config.params.dailyRefundCap) - (sameDay ? big(config.refundedToday) : 0n);
+  return left > 0n ? left : 0n;
 }
 
 /**
- * Expected MSW reward at current prices. The program uses the lower of current and
- * time-weighted price, so the payout can be smaller (or zero while the oracle warms up).
+ * MSW that comes back for a fee of `fee` lamports at the current price. The program uses
+ * the higher of current and averaged MSW price, so the payout can be slightly smaller.
  */
-export function estimateReward(
-  route: Route,
+export function estimateRefund(
+  fee: bigint,
+  pool: Pool,
   pools: Pool[],
   config: ConfigState,
   vaultBalance: bigint,
-  now = Date.now() / 1000,
 ): bigint {
   const reference = pools.find((p) => config.referencePool?.equals(p.address));
-  if (!reference || !route.pools.every((p) => p.state.rewardsEnabled)) return 0n;
-  const [refSol, refMsw] = reservesFrom(reference.state, NATIVE_MINT);
-  if (refSol === 0n) return 0n;
-  const toMsw = (lamports: bigint) => (lamports * refMsw) / refSol;
-  const share = (n: bigint) => (n * BigInt(config.params.rewardBps)) / 10_000n;
-  const maxCost = big(config.params.maxTxCostLamports);
-  const txCost = NETWORK_FEE_LAMPORTS < maxCost ? NETWORK_FEE_LAMPORTS : maxCost;
-
-  const fees = feesOf(config);
-  const amounts = [route.amountIn];
-  route.pools.forEach((pool, i) => {
-    amounts.push(quoteExactIn(amounts[i]!, ...reservesFrom(pool.state, route.mints[i]!), fees));
-  });
-  const leg = (mint: PublicKey) => amounts[route.mints.findIndex((m) => m.equals(mint))];
-
-  let reward: bigint;
-  const [sol, msw] = [leg(NATIVE_MINT), leg(config.mswMint)];
-  if (sol !== undefined) reward = toMsw(share(sol) + txCost);
-  else if (msw !== undefined) reward = share(msw) + toMsw(txCost);
-  else {
-    const volumePool = volumePoolFor(route, pools, config.mswMint);
-    if (!volumePool) return 0n;
-    const i = route.mints.findIndex((m) => hasMint(volumePool.state, m));
-    const [reserve, solReserve] = reservesFrom(volumePool.state, route.mints[i]!);
-    if (reserve === 0n) return 0n;
-    reward = toMsw(share((amounts[i]! * solReserve) / reserve) + txCost);
-  }
-  return [reward, remainingToday(config, now), vaultBalance].reduce((a, b) => (a < b ? a : b));
+  if (!reference || !pool.state.refundsEnabled) return 0n;
+  const lamports = (fee * BigInt(config.params.refundBps)) / 10_000n;
+  const price = [spotPrice(reservesOf(reference)), big(reference.state.slowPrice[0])];
+  const msw = lamportsToTokens(lamports, price[0]! > price[1]! ? price[0]! : price[1]!);
+  return [msw, remainingToday(config), vaultBalance].reduce((a, b) => (a < b ? a : b));
 }
 
-export function remainingToday(config: ConfigState, now = Date.now() / 1000): bigint {
-  const sameDay = config.rewardDay.toNumber() === Math.floor(now / 86_400);
-  const left = big(config.params.dailyRewardCap) - (sameDay ? big(config.rewardsToday) : 0n);
-  return left > 0n ? left : 0n;
+/** token -> SOL -> token */
+export function quoteTwoHop(from: Pool, to: Pool, amountIn: bigint, fee: bigint) {
+  const first = quoteExactIn(false, amountIn, reservesOf(from), fee);
+  const second = first && quoteExactIn(true, first.sol, reservesOf(to), fee);
+  return second && { first, second };
 }
+
+export function lendStats({ state }: LendPool) {
+  const [cash, debt] = [big(state.cash), big(state.debt)];
+  const utilization = cash + debt > 0n ? Number(debt) / Number(cash + debt) : 0;
+  const borrowRate = BORROW_BASE + BORROW_SLOPE * utilization;
+  return { cash, debt, utilization, borrowRate, supplyRate: borrowRate * utilization };
+}
+export const sharesToAmount = (pool: LendPool, shares: bigint, supply: bigint) =>
+  (shares * (big(pool.state.cash) + big(pool.state.debt) + 1n)) / (supply + MINIMUM_LIQUIDITY);
+
+export interface PositionView {
+  /** Position size in SOL at the current price. */
+  value: bigint;
+  debt: bigint;
+  /** What closing now would pay out, price impact and fee included; can be negative. */
+  equity: bigint;
+  pnl: bigint;
+  leverage: number;
+  /** Q64.64 */
+  entryPrice: bigint;
+  liquidationPrice: bigint;
+  isLiquidatable: boolean;
+}
+
+export function viewPosition(
+  { state: p }: Position,
+  pool: Pool,
+  lend: LendPool,
+  config: ConfigState,
+  averagePrice = big(pool.state.fastPrice[0]),
+  now = Date.now() / 1000,
+): PositionView {
+  const elapsed = Math.max(0, now - lend.state.lastAccrual.toNumber());
+  const interest = 1 + (lendStats(lend).borrowRate * elapsed) / SECONDS_PER_YEAR;
+  const totalDebt = BigInt(Math.ceil(Number(big(lend.state.debt)) * interest));
+  const totalShares = big(lend.state.debtShares);
+  const debt = totalShares > 0n ? (big(p.debtShares) * totalDebt) / totalShares + 1n : 0n;
+
+  const reserves = reservesOf(pool);
+  const spot = spotPrice(reserves);
+  const held = big(p.held);
+  const margin = BigInt(config.params.maintenanceMarginBps);
+  const fee = feeBps(config);
+  const value = tokensToLamports(p.isLong ? held : debt, spot);
+  const closing = p.isLong
+    ? (quoteExactIn(false, held, reserves, fee)?.sol ?? 0n) - debt
+    : held - (solForTokens(debt, reserves, fee) ?? held);
+  const collateral = big(p.collateral);
+
+  const isBelow = (price: bigint) => {
+    const notional = tokensToLamports(p.isLong ? held : debt, price);
+    const equity = p.isLong ? notional - debt : held - notional;
+    return equity <= 0n || equity * 10_000n < notional * margin;
+  };
+  const sol = p.isLong ? debt : held;
+  const tokens = p.isLong ? held : debt;
+  const factor = p.isLong ? 10_000n - margin : 10_000n + margin;
+  return {
+    value,
+    debt,
+    equity: closing,
+    pnl: closing - collateral,
+    leverage: Number(big(p.entrySol)) / Number(collateral),
+    entryPrice: spotPrice({ sol: big(p.entrySol), token: big(p.entryToken) }),
+    liquidationPrice: tokens > 0n ? (sol * (1n << 64n) * 10_000n) / (tokens * factor) : 0n,
+    isLiquidatable: isBelow(spot) && isBelow(averagePrice),
+  };
+}
+
+/** Whether a price (Q64.64) has reached the take profit or stop loss of a position. */
+export function isTriggered({ state: p }: Position, price: bigint): boolean {
+  const [profit, loss] = [big(p.takeProfit), big(p.stopLoss)];
+  const [up, down] = p.isLong ? [profit, loss] : [loss, profit];
+  return (up > 0n && price >= up) || (down > 0n && price <= down);
+}
+
+// --- client -----------------------------------------------------------------
 
 /** Reads state and builds instructions; signing and sending is up to the caller. */
 export class MoonSwapClient {
@@ -196,37 +242,50 @@ export class MoonSwapClient {
   constructor(connection: Connection) {
     this.connection = connection;
     // Instructions are only built, never signed here, hence the provider has no wallet.
-    const provider = new AnchorProvider(connection, undefined as never, {});
+    const provider = new AnchorProvider(connection, undefined as never, {
+      commitment: "confirmed",
+    });
     this.program = new Program<Moonswap>(idl as Moonswap, provider);
   }
 
   config = () => this.program.account.config.fetchNullable(CONFIG);
 
-  pool = async (x: PublicKey, y: PublicKey): Promise<Pool | null> => {
-    const address = poolAddress(x, y);
+  pool = async (token: PublicKey): Promise<Pool | null> => {
+    const address = poolAddress(token);
     const state = await this.program.account.pool.fetchNullable(address);
     return state && { address, state };
   };
-
-  pools = async (): Promise<Pool[]> =>
-    (await this.program.account.pool.all()).map((p) => ({
-      address: p.publicKey,
-      state: p.account,
-    }));
+  pools = async (): Promise<Pool[]> => keyed(await this.program.account.pool.all());
+  /** Reports every change of a pool as it happens. Returns a function that stops it. */
+  watchPools(onChange: (pool: Pool) => void): () => void {
+    const { accounts } = this.program.coder;
+    const id = this.connection.onProgramAccountChange(
+      PROGRAM_ID,
+      ({ accountId, accountInfo }) =>
+        onChange({ address: accountId, state: accounts.decode("pool", accountInfo.data) }),
+      { commitment: "confirmed", filters: [{ memcmp: accounts.memcmp("pool") }] },
+    );
+    return () => void this.connection.removeProgramAccountChangeListener(id);
+  }
+  lendPools = async (): Promise<LendPool[]> => keyed(await this.program.account.lendPool.all());
+  /** All orders, or those of one owner. */
+  orders = async (owner?: PublicKey): Promise<Order[]> =>
+    keyed(await this.program.account.order.all(ownedBy(owner)));
+  positions = async (owner?: PublicKey): Promise<Position[]> =>
+    keyed(await this.program.account.position.all(ownedBy(owner)));
 
   /** Token info for each mint; unknown mints are left out. */
   async tokens(mints: PublicKey[]): Promise<Token[]> {
     const unique = [...new Map(mints.map((m) => [m.toBase58(), m])).values()];
     const tokens = await Promise.all(
       unique.map(async (mint): Promise<Token | null> => {
+        if (mint.equals(NATIVE_MINT)) return SOL;
         const account = await this.connection.getAccountInfo(mint);
         if (!account) return null;
         if (!account.owner.equals(TOKEN_PROGRAM_ID) && !account.owner.equals(TOKEN_2022_PROGRAM_ID))
           return null;
         const { decimals } = unpackMint(mint, account, account.owner);
-        const label = mint.equals(NATIVE_MINT)
-          ? { name: "Solana", symbol: "SOL" }
-          : await this.label(mint, account.owner);
+        const label = await this.label(mint, account.owner);
         return { mint, program: account.owner, decimals, ...label };
       }),
     );
@@ -263,7 +322,7 @@ export class MoonSwapClient {
   }
 
   /** Balance in base units; for SOL the native balance. */
-  async balance(owner: PublicKey, token: Pick<Token, "mint" | "program">): Promise<bigint> {
+  async balance(owner: PublicKey, token: TokenRef): Promise<bigint> {
     if (token.mint.equals(NATIVE_MINT)) return BigInt(await this.connection.getBalance(owner));
     return this.tokenBalance(ata(owner, token));
   }
@@ -273,23 +332,43 @@ export class MoonSwapClient {
     return info ? info.data.readBigUInt64LE(64) : 0n;
   }
 
-  async createPool(payer: PublicKey, x: Token, y: Token): Promise<TransactionInstruction[]> {
-    const [a] = sortMints(x.mint, y.mint);
-    const [tokenA, tokenB] = a.equals(x.mint) ? [x, y] : [y, x];
-    const pool = poolAddress(x.mint, y.mint);
+  async supply(mint: PublicKey): Promise<bigint> {
+    return BigInt((await this.connection.getTokenSupply(mint)).value.amount);
+  }
+
+  // --- pools
+
+  private market(token: PublicKey) {
+    const pool = poolAddress(token);
+    return {
+      pool,
+      tokenMint: token,
+      wsolMint: NATIVE_MINT,
+      vaultToken: vaultAddress(pool, token),
+      vaultSol: vaultAddress(pool, NATIVE_MINT),
+    };
+  }
+
+  private refunds(config: ConfigState, traderMsw: PublicKey | null) {
+    return {
+      referencePool: config.referencePool,
+      mswMint: config.mswMint,
+      rewardVault: REWARD_VAULT,
+      traderMsw,
+    };
+  }
+
+  async createPool(payer: PublicKey, token: Token): Promise<TransactionInstruction[]> {
+    const { pool, ...market } = this.market(token.mint);
     return [
       await this.program.methods
         .createPool()
         .accountsStrict({
           payer,
           pool,
-          mintA: tokenA.mint,
-          mintB: tokenB.mint,
-          vaultA: vaultAddress(pool, tokenA.mint),
-          vaultB: vaultAddress(pool, tokenB.mint),
+          ...market,
           lpMint: lpMintAddress(pool),
-          tokenProgramA: tokenA.program,
-          tokenProgramB: tokenB.program,
+          mintTokenProgram: token.program,
           tokenProgram: TOKEN_PROGRAM_ID,
           systemProgram: SystemProgram.programId,
         })
@@ -297,230 +376,442 @@ export class MoonSwapClient {
     ];
   }
 
-  /** `reserves` are those of x and y the caller saw; both 0n for the first deposit. */
+  private liquidityAccounts(user: PublicKey, token: Token) {
+    const market = this.market(token.mint);
+    const lpMint = lpMintAddress(market.pool);
+    return {
+      user,
+      config: CONFIG,
+      market,
+      lpMint,
+      userToken: ata(user, token),
+      userSol: ata(user, SOL),
+      userLp: ata(user, { mint: lpMint, program: TOKEN_PROGRAM_ID }),
+      ...PROGRAMS,
+    };
+  }
+
+  /** `pool` is what the caller saw; null for the first deposit. */
   async addLiquidity(
     user: PublicKey,
-    x: Token,
-    y: Token,
-    amountX: bigint,
-    amountY: bigint,
-    reserves: [bigint, bigint],
+    token: Token,
+    tokens: bigint,
+    lamports: bigint,
+    pool: Pool | null,
     slippageBps: bigint,
   ): Promise<TransactionInstruction[]> {
-    const [a] = sortMints(x.mint, y.mint);
-    const flip = !a.equals(x.mint);
-    const [tokenA, tokenB] = flip ? [y, x] : [x, y];
-    const [amountA, amountB] = flip ? [amountY, amountX] : [amountX, amountY];
-    const [reserveA, reserveB] = flip ? [reserves[1], reserves[0]] : reserves;
     // What the pool will actually take at the current ratio.
-    let [useA, useB] = [amountA, amountB];
-    if (reserveA > 0n) {
-      const b = matchingDeposit(amountA, reserveA, reserveB);
-      if (b <= amountB) useB = b;
-      else useA = matchingDeposit(amountB, reserveB, reserveA);
+    let [useTokens, useSol] = [tokens, lamports];
+    if (pool && !pool.state.reserveToken.isZero()) {
+      const [reserve, sol] = lpReserves(pool);
+      const needed = matchingDeposit(tokens, reserve, sol);
+      if (needed <= lamports) useSol = needed;
+      else useTokens = matchingDeposit(lamports, sol, reserve);
     }
-    const pool = poolAddress(x.mint, y.mint);
-    const lp = { mint: lpMintAddress(pool), program: TOKEN_PROGRAM_ID };
+    const lp = { mint: lpMintAddress(poolAddress(token.mint)), program: TOKEN_PROGRAM_ID };
     return [
-      ...openAccount(user, tokenA, amountA),
-      ...openAccount(user, tokenB, amountB),
-      ...openAccount(user, lp),
+      openAccount(user, token),
+      ...wrapSol(user, lamports),
+      openAccount(user, lp),
       await this.program.methods
         .addLiquidity(
-          bn(amountA),
-          bn(amountB),
-          bn(withSlippage(useA, slippageBps)),
-          bn(withSlippage(useB, slippageBps)),
+          bn(tokens),
+          bn(lamports),
+          bn(withSlippage(useTokens, slippageBps)),
+          bn(withSlippage(useSol, slippageBps)),
         )
-        .accountsStrict(this.liquidityAccounts(user, tokenA, tokenB))
+        .accountsStrict(this.liquidityAccounts(user, token))
         .instruction(),
-      ...unwrap(user, tokenA, tokenB),
+      unwrapSol(user),
     ];
   }
 
   async removeLiquidity(
     user: PublicKey,
-    x: Token,
-    y: Token,
+    token: Token,
     lpAmount: bigint,
-    minX: bigint,
-    minY: bigint,
+    minTokens: bigint,
+    minSol: bigint,
   ): Promise<TransactionInstruction[]> {
-    const [a] = sortMints(x.mint, y.mint);
-    const flip = !a.equals(x.mint);
-    const [tokenA, tokenB] = flip ? [y, x] : [x, y];
-    const [minA, minB] = flip ? [minY, minX] : [minX, minY];
     return [
-      ...openAccount(user, tokenA),
-      ...openAccount(user, tokenB),
+      openAccount(user, token),
+      openAccount(user, SOL),
       await this.program.methods
-        .removeLiquidity(bn(lpAmount), bn(minA), bn(minB))
-        .accountsStrict(this.liquidityAccounts(user, tokenA, tokenB))
+        .removeLiquidity(bn(lpAmount), bn(minTokens), bn(minSol))
+        .accountsStrict(this.liquidityAccounts(user, token))
         .instruction(),
-      ...unwrap(user, tokenA, tokenB),
+      unwrapSol(user),
     ];
   }
 
-  private liquidityAccounts(user: PublicKey, a: Token, b: Token) {
-    const pool = poolAddress(a.mint, b.mint);
-    const lpMint = lpMintAddress(pool);
-    return {
-      user,
-      config: CONFIG,
-      pool,
-      mintA: a.mint,
-      mintB: b.mint,
-      vaultA: vaultAddress(pool, a.mint),
-      vaultB: vaultAddress(pool, b.mint),
-      lpMint,
-      userA: ata(user, a),
-      userB: ata(user, b),
-      userLp: ata(user, { mint: lpMint, program: TOKEN_PROGRAM_ID }),
-      tokenProgram: TOKEN_PROGRAM_ID,
-      token2022Program: TOKEN_2022_PROGRAM_ID,
-    };
-  }
-
-  async swap(
-    user: PublicKey,
-    route: Route,
-    tokenIn: Token,
-    tokenOut: Token,
-    minAmountOut: bigint,
-    config: ConfigState,
-    pools: Pool[],
-    msw: Pick<Token, "mint" | "program">,
-  ): Promise<TransactionInstruction[]> {
-    const common = {
-      user,
-      config: CONFIG,
-      mintIn: tokenIn.mint,
-      mintOut: tokenOut.mint,
-      userIn: ata(user, tokenIn),
-      userOut: ata(user, tokenOut),
-      rewards: {
-        referencePool: config.referencePool,
-        volumePool: volumePoolFor(route, pools, config.mswMint)?.address ?? null,
-        mswMint: config.mswMint,
-        rewardVault: REWARD_VAULT,
-        userMsw: ata(user, msw),
-        instructions: SYSVAR_INSTRUCTIONS_PUBKEY,
-      },
-      tokenProgram: TOKEN_PROGRAM_ID,
-      token2022Program: TOKEN_2022_PROGRAM_ID,
-    };
-    const [first, second] = route.pools;
-    if (!first) throw new Error("empty route");
-    const args = [bn(route.amountIn), bn(minAmountOut)] as const;
-    const instruction = second
-      ? await this.program.methods
-          .swapTwoHop(...args)
-          .accountsStrict({
-            ...common,
-            pool1: first.address,
-            pool2: second.address,
-            mintMid: route.mints[1]!,
-            vault1In: vaultAddress(first.address, tokenIn.mint),
-            vault1Out: vaultAddress(first.address, route.mints[1]!),
-            vault2In: vaultAddress(second.address, route.mints[1]!),
-            vault2Out: vaultAddress(second.address, tokenOut.mint),
-          })
-          .instruction()
-      : await this.program.methods
-          .swapExactIn(...args)
-          .accountsStrict({
-            ...common,
-            pool: first.address,
-            vaultIn: vaultAddress(first.address, tokenIn.mint),
-            vaultOut: vaultAddress(first.address, tokenOut.mint),
-          })
-          .instruction();
+  async collectProtocolFees(payer: PublicKey, token: PublicKey, treasury: PublicKey) {
     return [
-      ComputeBudgetProgram.setComputeUnitLimit({ units: COMPUTE_UNIT_LIMIT }),
-      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY_MICRO_LAMPORTS }),
-      ...openAccount(user, tokenIn, route.amountIn),
-      ...openAccount(user, tokenOut),
-      ...(tokenIn.mint.equals(msw.mint) || tokenOut.mint.equals(msw.mint)
-        ? []
-        : openAccount(user, msw)),
-      instruction,
-      ...unwrap(user, tokenIn, tokenOut),
-    ];
-  }
-
-  async collectProtocolFees(payer: PublicKey, x: Token, y: Token, treasury: PublicKey) {
-    const [a] = sortMints(x.mint, y.mint);
-    const [tokenA, tokenB] = a.equals(x.mint) ? [x, y] : [y, x];
-    const pool = poolAddress(x.mint, y.mint);
-    const open = (t: Token) =>
-      createAssociatedTokenAccountIdempotentInstruction(
-        payer,
-        ata(treasury, t),
-        treasury,
-        t.mint,
-        t.program,
-      );
-    return [
-      open(tokenA),
-      open(tokenB),
+      openAccount(payer, SOL, treasury),
       await this.program.methods
         .collectProtocolFees()
         .accountsStrict({
           config: CONFIG,
-          pool,
-          mintA: tokenA.mint,
-          mintB: tokenB.mint,
-          vaultA: vaultAddress(pool, tokenA.mint),
-          vaultB: vaultAddress(pool, tokenB.mint),
-          treasuryA: ata(treasury, tokenA),
-          treasuryB: ata(treasury, tokenB),
+          market: this.market(token),
+          treasurySol: ata(treasury, SOL),
           tokenProgram: TOKEN_PROGRAM_ID,
-          token2022Program: TOKEN_2022_PROGRAM_ID,
+        })
+        .instruction(),
+    ];
+  }
+
+  // --- spot
+
+  /** Market order; `quote` is what the user saw. */
+  async swap(
+    user: PublicKey,
+    token: Token,
+    isBuy: boolean,
+    quote: Quote,
+    slippageBps: bigint,
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const [amountIn, amountOut] = isBuy ? [quote.sol, quote.token] : [quote.token, quote.sol];
+    return [
+      ...computeBudget(),
+      openAccount(user, token),
+      ...(isBuy ? wrapSol(user, amountIn) : [openAccount(user, SOL)]),
+      openAccount(user, msw),
+      await this.program.methods
+        .swapExactIn(isBuy, bn(amountIn), bn(withSlippage(amountOut, slippageBps)))
+        .accountsStrict({
+          user,
+          config: CONFIG,
+          market: this.market(token.mint),
+          userToken: ata(user, token),
+          userSol: ata(user, SOL),
+          refunds: this.refunds(config, ata(user, msw)),
+          ...PROGRAMS,
+        })
+        .instruction(),
+      unwrapSol(user),
+    ];
+  }
+
+  async swapTwoHop(
+    user: PublicKey,
+    from: Token,
+    to: Token,
+    amountIn: bigint,
+    minAmountOut: bigint,
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const { pool: poolOut, tokenMint, vaultToken, vaultSol } = this.market(to.mint);
+    return [
+      ...computeBudget(),
+      openAccount(user, to),
+      openAccount(user, msw),
+      await this.program.methods
+        .swapTwoHop(bn(amountIn), bn(minAmountOut))
+        .accountsStrict({
+          user,
+          config: CONFIG,
+          market: this.market(from.mint),
+          poolOut,
+          tokenMint,
+          vaultToken,
+          vaultSol,
+          userIn: ata(user, from),
+          userOut: ata(user, to),
+          refunds: this.refunds(config, ata(user, msw)),
+          ...PROGRAMS,
+        })
+        .instruction(),
+    ];
+  }
+
+  // --- limit and stop orders
+
+  /** `stopPrice` 0n makes it a plain limit order. */
+  async placeOrder(
+    owner: PublicKey,
+    token: Token,
+    isBuy: boolean,
+    amountIn: bigint,
+    minAmountOut: bigint,
+    stopPrice: bigint,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const id = newId();
+    const order = orderAddress(owner, id);
+    return [
+      ...computeBudget(),
+      // The keeper needs these accounts to deliver tokens and the MSW refund.
+      openAccount(owner, token),
+      openAccount(owner, msw),
+      ...(isBuy ? wrapSol(owner, amountIn) : []),
+      await this.program.methods
+        .placeOrder(bn(id), isBuy, bn(amountIn), bn(minAmountOut), bn(stopPrice))
+        .accountsStrict({
+          owner,
+          pool: poolAddress(token.mint),
+          order,
+          tokenMint: token.mint,
+          wsolMint: NATIVE_MINT,
+          ownerInput: ata(owner, isBuy ? SOL : token),
+          ...escrows(order),
+          mintTokenProgram: token.program,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction(),
+      ...(isBuy ? [unwrapSol(owner)] : []),
+    ];
+  }
+
+  async cancelOrder(order: Order, token: Token): Promise<TransactionInstruction[]> {
+    const { owner } = order.state;
+    return [
+      openAccount(owner, token),
+      await this.program.methods
+        .cancelOrder()
+        .accountsStrict({
+          owner,
+          order: order.address,
+          tokenMint: token.mint,
+          ...escrows(order.address),
+          ownerToken: ata(owner, token),
+          ...PROGRAMS,
+        })
+        .instruction(),
+    ];
+  }
+
+  async executeOrder(
+    keeper: PublicKey,
+    order: Order,
+    token: Token,
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const { owner } = order.state;
+    return [
+      ...computeBudget(),
+      await this.program.methods
+        .executeOrder()
+        .accountsStrict({
+          keeper,
+          owner,
+          config: CONFIG,
+          market: this.market(token.mint),
+          order: order.address,
+          ...escrows(order.address),
+          ownerToken: ata(owner, token),
+          refunds: this.refunds(config, await this.existing(ata(owner, msw))),
+          ...PROGRAMS,
+        })
+        .instruction(),
+    ];
+  }
+
+  private async existing(address: PublicKey): Promise<PublicKey | null> {
+    return (await this.connection.getAccountInfo(address)) ? address : null;
+  }
+
+  // --- lending
+
+  async createLendPool(payer: PublicKey, token: Token): Promise<TransactionInstruction[]> {
+    return [
+      await this.program.methods
+        .createLendPool()
+        .accountsStrict({
+          payer,
+          lendPool: lendPoolAddress(token.mint),
+          mint: token.mint,
+          vault: lendVaultAddress(token.mint),
+          shareMint: shareMintAddress(token.mint),
+          mintTokenProgram: token.program,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction(),
+    ];
+  }
+
+  private lendAccounts(user: PublicKey, token: Token) {
+    const shareMint = shareMintAddress(token.mint);
+    return {
+      user,
+      lendPool: lendPoolAddress(token.mint),
+      mint: token.mint,
+      vault: lendVaultAddress(token.mint),
+      shareMint,
+      userToken: ata(user, token),
+      userShares: ata(user, { mint: shareMint, program: TOKEN_PROGRAM_ID }),
+      ...PROGRAMS,
+    };
+  }
+
+  async lend(user: PublicKey, token: Token, amount: bigint): Promise<TransactionInstruction[]> {
+    const isSol = token.mint.equals(NATIVE_MINT);
+    return [
+      ...(isSol ? wrapSol(user, amount) : []),
+      openAccount(user, { mint: shareMintAddress(token.mint), program: TOKEN_PROGRAM_ID }),
+      await this.program.methods
+        .lend(bn(amount))
+        .accountsStrict(this.lendAccounts(user, token))
+        .instruction(),
+      ...(isSol ? [unwrapSol(user)] : []),
+    ];
+  }
+
+  async withdraw(user: PublicKey, token: Token, shares: bigint): Promise<TransactionInstruction[]> {
+    return [
+      openAccount(user, token),
+      await this.program.methods
+        .withdraw(bn(shares))
+        .accountsStrict(this.lendAccounts(user, token))
+        .instruction(),
+      ...(token.mint.equals(NATIVE_MINT) ? [unwrapSol(user)] : []),
+    ];
+  }
+
+  // --- margin
+
+  async openPosition(
+    owner: PublicKey,
+    token: Token,
+    params: {
+      isLong: boolean;
+      collateral: bigint;
+      borrow: bigint;
+      minAmountOut: bigint;
+      takeProfit: bigint;
+      stopLoss: bigint;
+    },
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const id = newId();
+    const position = positionAddress(owner, id);
+    const borrowed = params.isLong ? NATIVE_MINT : token.mint;
+    return [
+      ...computeBudget(),
+      ...wrapSol(owner, params.collateral),
+      openAccount(owner, msw),
+      await this.program.methods
+        .openPosition({
+          id: bn(id),
+          isLong: params.isLong,
+          collateral: bn(params.collateral),
+          borrow: bn(params.borrow),
+          minAmountOut: bn(params.minAmountOut),
+          takeProfit: bn(params.takeProfit),
+          stopLoss: bn(params.stopLoss),
+        })
+        .accountsStrict({
+          owner,
+          config: CONFIG,
+          market: this.market(token.mint),
+          tokenMint: token.mint,
+          wsolMint: NATIVE_MINT,
+          position,
+          ownerSol: ata(owner, SOL),
+          ...escrows(position),
+          lendPool: lendPoolAddress(borrowed),
+          vault: lendVaultAddress(borrowed),
+          refunds: this.refunds(config, ata(owner, msw)),
+          mintTokenProgram: token.program,
+          ...PROGRAMS,
+          systemProgram: SystemProgram.programId,
+        })
+        .instruction(),
+      unwrapSol(owner),
+    ];
+  }
+
+  async setTriggers(position: Position, takeProfit: bigint, stopLoss: bigint) {
+    return [
+      await this.program.methods
+        .setTriggers(bn(takeProfit), bn(stopLoss))
+        .accountsStrict({ owner: position.state.owner, position: position.address })
+        .instruction(),
+    ];
+  }
+
+  /** `authority` is the owner, or a keeper for liquidations and triggers. */
+  async closePosition(
+    authority: PublicKey,
+    position: Position,
+    token: Token,
+    minPayout: bigint,
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const { owner, isLong } = position.state;
+    const borrowed = isLong ? NATIVE_MINT : token.mint;
+    return [
+      ...computeBudget(),
+      await this.program.methods
+        .closePosition(bn(minPayout))
+        .accountsStrict({
+          authority,
+          owner,
+          config: CONFIG,
+          market: this.market(token.mint),
+          position: position.address,
+          ...escrows(position.address),
+          lendPool: lendPoolAddress(borrowed),
+          vault: lendVaultAddress(borrowed),
+          refunds: this.refunds(config, await this.existing(ata(owner, msw))),
+          ...PROGRAMS,
         })
         .instruction(),
     ];
   }
 }
 
-export function ata(owner: PublicKey, token: Pick<Token, "mint" | "program">): PublicKey {
-  // Off-curve owners are allowed so that a multisig can be the treasury.
-  return getAssociatedTokenAddressSync(token.mint, owner, true, token.program);
-}
+/** Token and SOL side of a pool as seen by liquidity providers (collected fees included). */
+export const lpReserves = ({ state }: Pool): [bigint, bigint] => [
+  big(state.reserveToken),
+  big(state.reserveSol) + big(state.lpFees),
+];
 
-/** Creates the token account if needed and wraps `amount` when the token is SOL. */
-function openAccount(
-  user: PublicKey,
-  token: Pick<Token, "mint" | "program">,
-  amount = 0n,
-): TransactionInstruction[] {
-  const account = ata(user, token);
-  const ixs = [
-    createAssociatedTokenAccountIdempotentInstruction(
-      user,
-      account,
-      user,
-      token.mint,
-      token.program,
-    ),
-  ];
-  if (token.mint.equals(NATIVE_MINT) && amount > 0n) {
-    ixs.push(
-      SystemProgram.transfer({ fromPubkey: user, toPubkey: account, lamports: amount }),
-      createSyncNativeInstruction(account),
-    );
-  }
-  return ixs;
-}
+const PROGRAMS = { tokenProgram: TOKEN_PROGRAM_ID, token2022Program: TOKEN_2022_PROGRAM_ID };
+
+const keyed = <T>(accounts: { publicKey: PublicKey; account: T }[]): Keyed<T>[] =>
+  accounts.map(({ publicKey, account }) => ({ address: publicKey, state: account }));
+/** The owner is the first field after the 8 byte account discriminator. */
+const ownedBy = (owner?: PublicKey) =>
+  owner ? [{ memcmp: { offset: 8, bytes: owner.toBase58() } }] : [];
+
+const computeBudget = () => [
+  ComputeBudgetProgram.setComputeUnitLimit({ units: COMPUTE_UNIT_LIMIT }),
+  ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY_MICRO_LAMPORTS }),
+];
+
+const openAccount = (payer: PublicKey, token: TokenRef, owner = payer) =>
+  createAssociatedTokenAccountIdempotentInstruction(
+    payer,
+    ata(owner, token),
+    owner,
+    token.mint,
+    token.program,
+  );
+
+const wrapSol = (user: PublicKey, lamports: bigint): TransactionInstruction[] => [
+  openAccount(user, SOL),
+  SystemProgram.transfer({ fromPubkey: user, toPubkey: ata(user, SOL), lamports }),
+  createSyncNativeInstruction(ata(user, SOL)),
+];
 
 /** Turns all wrapped SOL of the user back into SOL. */
-function unwrap(user: PublicKey, ...tokens: Token[]): TransactionInstruction[] {
-  const sol = tokens.find((t) => t.mint.equals(NATIVE_MINT));
-  return sol ? [createCloseAccountInstruction(ata(user, sol), user, user)] : [];
-}
+const unwrapSol = (user: PublicKey) => createCloseAccountInstruction(ata(user, SOL), user, user);
 
 const ERRORS: Record<string, string> = {
   SlippageExceeded: "Der Kurs hat sich über deine Slippage-Toleranz hinaus bewegt.",
-  InsufficientLiquidity: "Der Pool hat für diesen Betrag nicht genug Liquidität.",
+  InsufficientLiquidity: "Für diesen Betrag ist nicht genug Liquidität vorhanden.",
+  LeverageTooHigh: "Der Hebel ist für diese Positionsgröße zu hoch.",
+  OpenInterestExceeded: "Das Margin-Limit dieses Markts ist ausgeschöpft.",
+  PriceDeviation:
+    "Der Kurs bewegt sich gerade stark. Versuche es in etwa einer Minute noch einmal.",
+  MarginDisabled: "Für diesen Markt ist Margin-Handel nicht freigeschaltet.",
   UnsupportedMintExtension:
     "Dieser Token nutzt Token-2022-Erweiterungen (z. B. Transfer-Gebühren), die nicht unterstützt werden.",
   ZeroAmount: "Der Betrag muss größer als null sein.",

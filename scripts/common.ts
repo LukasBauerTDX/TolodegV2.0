@@ -47,3 +47,8 @@ export async function send(
     { commitment: "confirmed" },
   );
 }
+
+export function requireLocalnet() {
+  if (!/\/\/(127\.0\.0\.1|localhost)[:/]/.test(RPC_URL))
+    throw new Error("Nur für das lokale Netz gedacht");
+}

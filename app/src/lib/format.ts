@@ -1,0 +1,55 @@
+import { formatAmount, priceToNumber } from "./math.ts";
+
+/** Thin spaces as separators: "1.000" would be ambiguous next to decimal inputs. */
+const join = (parts: Intl.NumberFormatPart[]) =>
+  parts.map((p) => (p.type === "group" ? "\u202f" : p.value)).join("");
+
+const rounded = new Intl.NumberFormat("de-DE", { maximumSignificantDigits: 6 });
+const short = new Intl.NumberFormat("de-DE", { notation: "compact", maximumSignificantDigits: 4 });
+
+/** Rounded for reading. */
+export const display = (amount: bigint, decimals: number) =>
+  join(rounded.formatToParts(Number(formatAmount(amount, decimals))));
+/** Rounded, with "Mio." and the like for big numbers. */
+export const compact = (amount: number) =>
+  Math.abs(amount) < 100_000
+    ? join(
+        new Intl.NumberFormat("de-DE", { maximumSignificantDigits: 4 }).formatToParts(amount),
+      )
+    : short.format(amount);
+/** Lamports as SOL with at most four decimals, for tables. */
+export const sol = (lamports: bigint, signed = false) =>
+  join(
+    new Intl.NumberFormat("de-DE", {
+      maximumFractionDigits: 4,
+      signDisplay: signed ? "exceptZero" : "auto",
+    }).formatToParts(Number(lamports) / 1e9),
+  );
+/** Exact value with decimal comma, ready to be put into an input. */
+export const editable = (amount: bigint, decimals: number, maxFraction?: number) =>
+  formatAmount(amount, decimals, maxFraction).replace(".", ",");
+export const percent = (share: number, digits = 2, signed = false) =>
+  share.toLocaleString("de-DE", {
+    style: "percent",
+    maximumFractionDigits: digits,
+    signDisplay: signed ? "exceptZero" : "auto",
+  });
+
+/** Decimals that show five significant digits of `price`. */
+export const priceDigits = (price: number) =>
+  price > 0 ? Math.min(12, Math.max(2, 4 - Math.floor(Math.log10(price)))) : 2;
+/** SOL per token. `like` keeps all prices of a list at the same number of decimals. */
+export const formatPrice = (price: number, like = price) => {
+  const digits = priceDigits(like);
+  return join(
+    new Intl.NumberFormat("de-DE", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).formatToParts(price),
+  );
+};
+export const formatQ64 = (price: bigint, decimals: number) =>
+  price > 0n ? formatPrice(priceToNumber(price, decimals)) : "–";
+/** Price as input text. */
+export const editablePrice = (price: number) => price.toFixed(priceDigits(price)).replace(".", ",");
+export const clock = (seconds: number) => new Date(seconds * 1_000).toLocaleTimeString("de-DE");

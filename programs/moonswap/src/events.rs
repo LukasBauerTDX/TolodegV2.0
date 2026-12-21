@@ -1,42 +1,51 @@
 use anchor_lang::prelude::*;
 
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TradeKind {
+    Swap,
+    LimitOrder,
+    OpenPosition,
+    ClosePosition,
+    Liquidation,
+}
+
+/// Emitted for every trade against a pool; charts are built from these.
+#[event]
+pub struct Trade {
+    pub pool: Pubkey,
+    pub trader: Pubkey,
+    pub kind: TradeKind,
+    pub is_buy: bool,
+    /// SOL the trader paid (buy, fee included) or received (sell, fee deducted).
+    pub sol_amount: u64,
+    pub token_amount: u64,
+    /// Trading fee in lamports.
+    pub fee: u64,
+    pub reserve_sol: u64,
+    pub reserve_token: u64,
+    pub timestamp: i64,
+}
+
+#[event]
+pub struct FeeRefunded {
+    pub trader: Pubkey,
+    pub fee: u64,
+    pub msw_amount: u64,
+}
+
 #[event]
 pub struct PoolCreated {
     pub pool: Pubkey,
-    pub mint_a: Pubkey,
-    pub mint_b: Pubkey,
+    pub token_mint: Pubkey,
 }
 
 #[event]
-pub struct LiquidityAdded {
-    pub pool: Pubkey,
-    pub user: Pubkey,
-    pub amount_a: u64,
-    pub amount_b: u64,
-    pub lp_minted: u64,
-}
-
-#[event]
-pub struct LiquidityRemoved {
-    pub pool: Pubkey,
-    pub user: Pubkey,
-    pub amount_a: u64,
-    pub amount_b: u64,
-    pub lp_burned: u64,
-}
-
-/// One event per order; a two-hop order is still a single order.
-#[event]
-pub struct Swapped {
-    pub user: Pubkey,
-    pub pool: Pubkey,
-    pub second_pool: Option<Pubkey>,
-    pub mint_in: Pubkey,
-    pub mint_out: Pubkey,
-    pub amount_in: u64,
-    pub amount_out: u64,
-    /// MSW paid to the user.
-    pub reward: u64,
-    /// Network fee in lamports that is included in `reward`.
-    pub tx_cost_lamports: u64,
+pub struct PositionClosed {
+    pub position: Pubkey,
+    pub owner: Pubkey,
+    pub liquidated: bool,
+    /// Lamports paid out to the owner, without account rent and keeper tip.
+    pub payout: u64,
+    /// Debt the lenders could not recover, in units of the borrowed asset.
+    pub bad_debt: u64,
 }

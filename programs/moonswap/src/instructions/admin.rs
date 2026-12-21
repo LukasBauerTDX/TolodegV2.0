@@ -1,8 +1,7 @@
-use crate::{constants::*, errors::MoonSwapError, state::*, token};
+use crate::{constants::*, errors::MoonSwapError, market::*, state::*, token};
 use anchor_lang::prelude::*;
 use anchor_spl::{
     token::Token,
-    token_2022::Token2022,
     token_interface::{Mint, TokenAccount, TokenInterface},
 };
 
@@ -44,11 +43,10 @@ pub fn initialize(ctx: Context<Initialize>, params: ConfigParams) -> Result<()> 
         msw_mint: mint.key(),
         reference_pool: None,
         params,
-        reward_day: 0,
-        rewards_today: 0,
-        rewards_total: 0,
+        refund_day: 0,
+        refunded_today: 0,
+        refunded_total: 0,
         bump: ctx.bumps.config,
-        reward_vault_bump: ctx.bumps.reward_vault,
     });
     Ok(())
 }
@@ -97,20 +95,24 @@ pub struct AdminPool<'info> {
     pub pool: Box<Account<'info, Pool>>,
 }
 
-/// Selects the MSW/WSOL pool as price source for all rewards.
+/// Selects the MSW/SOL pool as price source for all refunds.
 pub fn set_reference_pool(ctx: Context<AdminPool>) -> Result<()> {
     let config = &mut ctx.accounts.config;
     let pool = &ctx.accounts.pool;
-    require!(
-        pool.contains(&config.msw_mint) && pool.contains(&WSOL_MINT),
+    require_keys_eq!(
+        pool.token_mint,
+        config.msw_mint,
         MoonSwapError::InvalidReferencePool
     );
     config.reference_pool = Some(pool.key());
     Ok(())
 }
 
-pub fn set_pool_rewards(ctx: Context<AdminPool>, enabled: bool) -> Result<()> {
-    ctx.accounts.pool.rewards_enabled = enabled;
+/// Disabling margin only blocks new positions; existing ones can always be closed.
+pub fn set_pool_features(ctx: Context<AdminPool>, refunds: bool, margin: bool) -> Result<()> {
+    let pool = &mut ctx.accounts.pool;
+    pool.refunds_enabled = refunds;
+    pool.margin_enabled = margin;
     Ok(())
 }
 
@@ -119,43 +121,14 @@ pub fn set_pool_rewards(ctx: Context<AdminPool>, enabled: bool) -> Result<()> {
 pub struct CollectProtocolFees<'info> {
     #[account(seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Box<Account<'info, Config>>,
-    #[account(mut, has_one = mint_a, has_one = mint_b, has_one = vault_a, has_one = vault_b)]
-    pub pool: Box<Account<'info, Pool>>,
-    pub mint_a: Box<InterfaceAccount<'info, Mint>>,
-    pub mint_b: Box<InterfaceAccount<'info, Mint>>,
-    #[account(mut)]
-    pub vault_a: Box<InterfaceAccount<'info, TokenAccount>>,
-    #[account(mut)]
-    pub vault_b: Box<InterfaceAccount<'info, TokenAccount>>,
-    #[account(mut, token::mint = mint_a, token::authority = config.params.treasury)]
-    pub treasury_a: Box<InterfaceAccount<'info, TokenAccount>>,
-    #[account(mut, token::mint = mint_b, token::authority = config.params.treasury)]
-    pub treasury_b: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub market: MarketAccounts<'info>,
+    #[account(mut, token::mint = WSOL_MINT, token::authority = config.params.treasury)]
+    pub treasury_sol: Box<InterfaceAccount<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
-    pub token_2022_program: Program<'info, Token2022>,
 }
 
 pub fn collect_protocol_fees(ctx: Context<CollectProtocolFees>) -> Result<()> {
     let accs = ctx.accounts;
-    let fees_a = std::mem::take(&mut accs.pool.protocol_fees_a);
-    let fees_b = std::mem::take(&mut accs.pool.protocol_fees_b);
-    let (mint_a, mint_b, bump) = (accs.pool.mint_a, accs.pool.mint_b, [accs.pool.bump]);
-    let seeds: &[&[&[u8]]] = &[&[POOL_SEED, mint_a.as_ref(), mint_b.as_ref(), &bump]];
-    let authority = accs.pool.to_account_info();
-    token::transfer(
-        &accs.vault_a,
-        &accs.treasury_a,
-        &accs.mint_a,
-        authority.clone(),
-        fees_a,
-        seeds,
-    )?;
-    token::transfer(
-        &accs.vault_b,
-        &accs.treasury_b,
-        &accs.mint_b,
-        authority,
-        fees_b,
-        seeds,
-    )
+    let fees = std::mem::take(&mut accs.market.pool.protocol_fees);
+    accs.market.pay_sol(&accs.treasury_sol, fees)
 }

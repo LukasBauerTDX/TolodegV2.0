@@ -1,34 +1,30 @@
-import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { BaseWalletMultiButton } from "@solana/wallet-adapter-react-ui";
-import { LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useState } from "react";
+import { LendView } from "./components/LendView.tsx";
 import { PoolsView } from "./components/PoolsView.tsx";
-import { RewardsView } from "./components/RewardsView.tsx";
+import { RefundView } from "./components/RefundView.tsx";
 import { SwapView } from "./components/SwapView.tsx";
-import { useMarket } from "./lib/useMoonSwap.ts";
+import { TradeView } from "./components/TradeView.tsx";
+import { Faucet, WalletButton } from "./components/Wallet.tsx";
+import { useExchange, type Exchange } from "./lib/useMoonSwap.ts";
 
-const TABS = { swap: "Tauschen", pools: "Pools", rewards: "Rewards" } as const;
+const TABS = {
+  trade: ["Handel", TradeView],
+  swap: ["Tauschen", SwapView],
+  pools: ["Pools", PoolsView],
+  lend: ["Verleihen", LendView],
+  refund: ["Erstattung", RefundView],
+} as const satisfies Record<string, [string, (props: { exchange: Exchange }) => React.ReactNode]>;
 type Tab = keyof typeof TABS;
 
-const LABELS = {
-  "change-wallet": "Wallet wechseln",
-  connecting: "Verbinden …",
-  "copy-address": "Adresse kopieren",
-  copied: "Kopiert",
-  disconnect: "Trennen",
-  "has-wallet": "Verbinden",
-  "no-wallet": "Wallet verbinden",
-} as const;
-
 export function App({ isLocal }: { isLocal: boolean }) {
-  const [tab, setTab] = useState<Tab>("swap");
-  const { client, state, refresh } = useMarket();
-
+  const [tab, setTab] = useState<Tab>("trade");
+  const state = useExchange();
+  const View = TABS[tab][1];
   return (
     <>
       <header>
         <span className="brand">
-          <img src="/moon.svg" alt="" width={26} height={26} />
+          <img src="/moon.svg" alt="" width={22} height={22} />
           MoonSwap
         </span>
         <nav>
@@ -39,54 +35,26 @@ export function App({ isLocal }: { isLocal: boolean }) {
               aria-current={t === tab ? "page" : undefined}
               onClick={() => setTab(t)}
             >
-              {TABS[t]}
+              {TABS[t][0]}
             </button>
           ))}
         </nav>
         <div className="wallet">
-          {isLocal && <Faucet onDone={refresh} />}
-          <BaseWalletMultiButton labels={LABELS} />
+          {isLocal && state.status === "ready" && (
+            <Faucet onDone={() => void state.exchange.refresh()} />
+          )}
+          <WalletButton />
         </div>
       </header>
-      <main>
-        {state.status === "loading" && <p className="notice">Lade Pools …</p>}
+      <main className={tab === "trade" ? "full" : undefined}>
+        {state.status === "loading" && <p className="notice">Lade Märkte …</p>}
         {state.status === "error" && (
           <p className="notice error" role="alert">
             {state.message}
           </p>
         )}
-        {state.status === "ready" && tab === "swap" && (
-          <SwapView client={client} market={state.market} refresh={refresh} />
-        )}
-        {state.status === "ready" && tab === "pools" && (
-          <PoolsView client={client} market={state.market} refresh={refresh} />
-        )}
-        {state.status === "ready" && tab === "rewards" && <RewardsView market={state.market} />}
+        {state.status === "ready" && <View exchange={state.exchange} />}
       </main>
     </>
-  );
-}
-
-/** Test SOL, local network only. */
-function Faucet({ onDone }: { onDone: () => Promise<void> }) {
-  const { connection } = useConnection();
-  const { publicKey } = useWallet();
-  const [busy, setBusy] = useState(false);
-  if (!publicKey) return null;
-  const airdrop = async () => {
-    setBusy(true);
-    try {
-      const signature = await connection.requestAirdrop(publicKey, 100 * LAMPORTS_PER_SOL);
-      const latest = await connection.getLatestBlockhash();
-      await connection.confirmTransaction({ signature, ...latest });
-      await onDone();
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <button type="button" className="ghost" disabled={busy} onClick={() => void airdrop()}>
-      +100 Test-SOL
-    </button>
   );
 }

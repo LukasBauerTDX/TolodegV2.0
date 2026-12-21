@@ -1,119 +1,95 @@
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
+import { compact, display, editable, percent } from "../lib/format.ts";
 import { matchingDeposit, parseAmount, withSlippage } from "../lib/math.ts";
 import {
+  SOL,
   lpMintAddress,
+  lpReserves,
   poolAddress,
-  reservesFrom,
-  type MoonSwapClient,
   type Pool,
   type Token,
 } from "../lib/moonswap.ts";
-import { useBalances, useSend, type Market } from "../lib/useMoonSwap.ts";
-import { ActionButton, AmountField, StatusMessage, display, editable, percent } from "./ui.tsx";
+import { useBalances, useSend, type Exchange } from "../lib/useMoonSwap.ts";
+import { ActionButton, AmountField, Rows, StatusMessage } from "./ui.tsx";
 
 const SLIPPAGE = 100n;
 
-interface ViewProps {
-  client: MoonSwapClient;
-  market: Market;
-  refresh: () => Promise<void>;
-}
-
-export function PoolsView(props: ViewProps) {
-  const { market } = props;
+export function PoolsView({ exchange }: { exchange: Exchange }) {
   const [selected, setSelected] = useState<string | null>(null);
-  const pool = market.pools.find((p) => p.address.toBase58() === selected);
-  if (pool) return <PoolDetail {...props} pool={pool} onBack={() => setSelected(null)} />;
-
+  const pool = exchange.pools.find((p) => p.address.toBase58() === selected);
+  if (pool) return <PoolDetail exchange={exchange} pool={pool} onBack={() => setSelected(null)} />;
   return (
     <>
       <section className="card wide">
         <h1>Pools</h1>
-        {market.pools.length === 0 && <p>Noch keine Pools vorhanden.</p>}
+        <p className="small">
+          Wer Token und SOL einzahlt, erhält einen Teil jeder Handelsgebühr. Weicht der Kurs stark
+          vom Einzahlungskurs ab, kann der Bestand weniger wert sein als bloßes Halten.
+        </p>
+        {exchange.pools.length === 0 && <p>Noch keine Pools vorhanden.</p>}
         <ul className="pools">
-          {market.pools.map((p) => {
-            const [a, b] = poolTokens(market, p);
-            if (!a || !b) return null;
-            const [reserveA, reserveB] = reservesFrom(p.state, a.mint);
+          {exchange.pools.map((p) => {
+            const token = exchange.tokenOf(p);
+            const [tokens, sol] = lpReserves(p);
             return (
               <li key={p.address.toBase58()}>
                 <button type="button" onClick={() => setSelected(p.address.toBase58())}>
-                  <strong>
-                    {a.symbol} / {b.symbol}
-                  </strong>
+                  <strong>{token.symbol} / SOL</strong>
                   <span>
-                    {display(reserveA, a.decimals)} {a.symbol} · {display(reserveB, b.decimals)}{" "}
-                    {b.symbol}
+                    {compact(Number(tokens) / 10 ** token.decimals)} {token.symbol} ·{" "}
+                    {compact(Number(sol) / 1e9)} SOL
                   </span>
-                  {p.state.rewardsEnabled && <span className="badge">MSW-Rewards</span>}
+                  {p.state.refundsEnabled && <span className="badge">Erstattung in MSW</span>}
                 </button>
               </li>
             );
           })}
         </ul>
       </section>
-      <CreatePool {...props} onCreated={setSelected} />
+      <CreatePool exchange={exchange} onCreated={setSelected} />
     </>
   );
 }
 
-const poolTokens = (market: Market, pool: Pool) => [
-  market.tokens.get(pool.state.mintA.toBase58()),
-  market.tokens.get(pool.state.mintB.toBase58()),
-];
-
-function CreatePool(props: ViewProps & { onCreated: (address: string) => void }) {
-  const { client, market, refresh, onCreated } = props;
-  const [mints, setMints] = useState<[string, string]>(["", ""]);
+function CreatePool(props: { exchange: Exchange; onCreated: (address: string) => void }) {
+  const { exchange, onCreated } = props;
+  const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
-  const { status, send } = useSend(refresh);
+  const { status, send, busy } = useSend(exchange.refresh);
 
   const create = async () => {
     setProblem(null);
-    let keys: PublicKey[];
+    let mint: PublicKey;
     try {
-      keys = mints.map((m) => new PublicKey(m.trim()));
+      mint = new PublicKey(text.trim());
     } catch {
-      return setProblem("Bitte zwei gültige Mint-Adressen eingeben.");
+      return setProblem("Das ist keine gültige Mint-Adresse.");
     }
-    const address = poolAddress(keys[0]!, keys[1]!).toBase58();
-    if (keys[0]!.equals(keys[1]!)) return setProblem("Die beiden Token müssen verschieden sein.");
-    if (market.pools.some((p) => p.address.toBase58() === address)) return onCreated(address);
-    const [x, y] = await client.tokens(keys);
-    if (!x || !y) return setProblem("Mindestens eine Adresse ist kein Token.");
-    if (await send((user) => client.createPool(user, x, y))) onCreated(address);
+    if (mint.equals(SOL.mint)) return setProblem("SOL ist in jedem Pool schon die Gegenseite.");
+    const address = poolAddress(mint);
+    if (exchange.poolAt(address)) return onCreated(address.toBase58());
+    const [token] = await exchange.client.tokens([mint]);
+    if (!token) return setProblem("Unter dieser Adresse gibt es keinen Token.");
+    if (await send((user) => exchange.client.createPool(user, token)))
+      onCreated(address.toBase58());
   };
 
   return (
     <section className="card wide">
-      <h2>Neuen Pool erstellen</h2>
-      <form
-        onSubmit={(e: FormEvent) => {
-          e.preventDefault();
-        }}
-      >
-        {([0, 1] as const).map((i) => (
-          <label key={i} className="text">
-            Mint-Adresse {i + 1}
-            <input
-              value={mints[i]}
-              spellCheck={false}
-              onChange={(e) =>
-                setMints(i === 0 ? [e.target.value, mints[1]] : [mints[0], e.target.value])
-              }
-            />
-          </label>
-        ))}
-        <ActionButton
-          disabled={!mints[0] || !mints[1]}
-          busy={status.kind === "pending"}
-          onClick={() => void create()}
-        >
-          Pool erstellen
-        </ActionButton>
-      </form>
+      <h2>Neuen Markt erstellen</h2>
+      <p className="small">
+        Jeder Token kann gegen SOL gelistet werden. Erstattung und Margin-Handel schaltet das
+        MoonSwap-Team pro Markt frei.
+      </p>
+      <label className="text">
+        Mint-Adresse des Tokens
+        <input value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} />
+      </label>
+      <ActionButton disabled={!text.trim()} busy={busy} onClick={() => void create()}>
+        Markt erstellen
+      </ActionButton>
       {problem && (
         <p className="notice error" role="alert">
           {problem}
@@ -124,11 +100,12 @@ function CreatePool(props: ViewProps & { onCreated: (address: string) => void })
   );
 }
 
-function PoolDetail(props: ViewProps & { pool: Pool; onBack: () => void }) {
-  const { client, market, refresh, pool, onBack } = props;
-  const [a, b] = poolTokens(market, pool) as [Token, Token];
-  const [reserveA, reserveB] = reservesFrom(pool.state, a.mint);
-  const isEmpty = reserveA === 0n;
+function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void }) {
+  const { exchange, pool, onBack } = props;
+  const { client } = exchange;
+  const token = exchange.tokenOf(pool);
+  const [reserveToken, reserveSol] = lpReserves(pool);
+  const isEmpty = reserveToken === 0n;
   const lp: Token = {
     mint: lpMintAddress(pool.address),
     program: TOKEN_PROGRAM_ID,
@@ -136,57 +113,56 @@ function PoolDetail(props: ViewProps & { pool: Pool; onBack: () => void }) {
     symbol: "LP",
     name: "LP",
   };
-  const balances = useBalances(client, [a, b, lp], market);
-  const [textA, setTextA] = useState("");
-  const [textB, setTextB] = useState("");
+  const balanceOf = useBalances(client, [token, SOL, lp], exchange.version);
+  const [tokenText, setTokenText] = useState("");
+  const [solText, setSolText] = useState("");
   const [share, setShare] = useState(100);
-  const adding = useSend(refresh);
-  const removing = useSend(refresh);
+  const adding = useSend(exchange.refresh);
+  const removing = useSend(exchange.refresh);
 
   // After the first deposit the pool ratio dictates the second amount.
-  const edit = (side: "a" | "b", text: string) => {
+  const edit = (side: "token" | "sol", text: string) => {
     adding.reset();
-    const [own, other, setOwn, setOther] =
-      side === "a" ? ([a, b, setTextA, setTextB] as const) : ([b, a, setTextB, setTextA] as const);
-    setOwn(text);
+    const isToken = side === "token";
+    (isToken ? setTokenText : setSolText)(text);
     if (isEmpty) return;
-    const amount = parseAmount(text, own.decimals);
-    const [from, to] = side === "a" ? [reserveA, reserveB] : [reserveB, reserveA];
-    setOther(amount ? editable(matchingDeposit(amount, from, to), other.decimals) : "");
+    const amount = parseAmount(text, isToken ? token.decimals : 9);
+    const other = amount
+      ? isToken
+        ? editable(matchingDeposit(amount, reserveToken, reserveSol), 9)
+        : editable(matchingDeposit(amount, reserveSol, reserveToken), token.decimals)
+      : "";
+    (isToken ? setSolText : setTokenText)(other);
   };
+  const tokens = parseAmount(tokenText, token.decimals);
+  const lamports = parseAmount(solText, 9);
+  const lacks = (t: Token, amount: bigint | null) =>
+    amount !== null && amount > (balanceOf(t) ?? amount);
+  const lacking = lacks(token, tokens) ? token : lacks(SOL, lamports) ? SOL : null;
 
-  const amountA = parseAmount(textA, a.decimals);
-  const amountB = parseAmount(textB, b.decimals);
-  const balance = (t: Token) => {
-    const amount = balances.get(t.mint.toBase58());
-    return amount === undefined ? undefined : { amount, decimals: t.decimals };
-  };
-  const lacking = [
-    [a, amountA] as const,
-    [b, amountB] as const,
-  ].find(([t, amount]) => amount && amount > (balance(t)?.amount ?? amount));
-
-  const lpBalance = balance(lp)?.amount ?? 0n;
+  const shares = balanceOf(lp) ?? 0n;
   const [supply, setSupply] = useState(0n);
   useEffect(() => {
     // The program counts 1000 locked shares on top of the minted ones.
-    void client.connection.getTokenSupply(lpMintAddress(pool.address)).then(
-      ({ value }) => setSupply(BigInt(value.amount) + 1_000n),
+    void client.supply(lpMintAddress(pool.address)).then(
+      (minted) => setSupply(minted + 1_000n),
       () => {},
     );
-  }, [client, pool]);
-  const burn = (lpBalance * BigInt(share)) / 100n;
-  const outA = supply ? (reserveA * burn) / supply : 0n;
-  const outB = supply ? (reserveB * burn) / supply : 0n;
+  }, [client, pool.address.toBase58(), exchange.version]);
+  const burn = (shares * BigInt(share)) / 100n;
+  const outTokens = supply ? (reserveToken * burn) / supply : 0n;
+  const outSol = supply ? (reserveSol * burn) / supply : 0n;
 
   const add = async () => {
-    if (!amountA || !amountB) return;
-    const ok = await adding.send((user) =>
-      client.addLiquidity(user, a, b, amountA, amountB, [reserveA, reserveB], SLIPPAGE),
-    );
-    if (ok) {
-      setTextA("");
-      setTextB("");
+    if (!tokens || !lamports) return;
+    const known = isEmpty ? null : pool;
+    if (
+      await adding.send((user) =>
+        client.addLiquidity(user, token, tokens, lamports, known, SLIPPAGE),
+      )
+    ) {
+      setTokenText("");
+      setSolText("");
     }
   };
 
@@ -196,38 +172,37 @@ function PoolDetail(props: ViewProps & { pool: Pool; onBack: () => void }) {
         <button type="button" className="link" onClick={onBack}>
           ← Alle Pools
         </button>
-        <h1>
-          {a.symbol} / {b.symbol}
-        </h1>
-        {isEmpty && <p className="small">Der Pool ist leer: Deine erste Einlage legt den Preis fest.</p>}
+        <h1>{token.symbol} / SOL</h1>
+        {isEmpty && (
+          <p className="small">Der Pool ist leer: Deine erste Einlage legt den Preis fest.</p>
+        )}
         <AmountField
-          label={`${a.symbol} einzahlen`}
-          value={textA}
-          onChange={(v) => edit("a", v)}
-          token={<span className="token">{a.symbol}</span>}
-          balance={balance(a)}
+          label={`${token.symbol} einzahlen`}
+          value={tokenText}
+          onChange={(v) => edit("token", v)}
+          unit={token.symbol}
+          balance={{ amount: balanceOf(token), token }}
         />
         <AmountField
-          label={`${b.symbol} einzahlen`}
-          value={textB}
-          onChange={(v) => edit("b", v)}
-          token={<span className="token">{b.symbol}</span>}
-          balance={balance(b)}
+          label="SOL einzahlen"
+          value={solText}
+          onChange={(v) => edit("sol", v)}
+          unit="SOL"
+          balance={{ amount: balanceOf(SOL), token: SOL }}
         />
         <ActionButton
-          disabled={!amountA || !amountB || lacking !== undefined}
-          busy={adding.status.kind === "pending"}
+          disabled={!tokens || !lamports || lacking !== null}
+          busy={adding.busy}
           onClick={() => void add()}
         >
-          {lacking ? `Nicht genug ${lacking[0].symbol}` : "Liquidität hinzufügen"}
+          {lacking ? `Nicht genug ${lacking.symbol}` : "Liquidität hinzufügen"}
         </ActionButton>
         <StatusMessage status={adding.status} />
       </section>
-
-      {(lpBalance > 0n || removing.status.kind !== "idle") && (
+      {(shares > 0n || removing.status.kind !== "idle") && (
         <section className="card">
-          <h2>Deine Position</h2>
-          {supply > 0n && <p>{percent(Number(lpBalance) / Number(supply))} des Pools</p>}
+          <h2>Deine Einlage</h2>
+          {supply > 0n && <p>{percent(Number(shares) / Number(supply))} des Pools</p>}
           <label className="text">
             Anteil abziehen: {share} %
             <input
@@ -238,28 +213,23 @@ function PoolDetail(props: ViewProps & { pool: Pool; onBack: () => void }) {
               onChange={(e) => setShare(Number(e.target.value))}
             />
           </label>
-          <dl>
-            {[[a, outA] as const, [b, outB] as const].map(([t, out]) => (
-              <div key={t.mint.toBase58()}>
-                <dt>Du erhältst</dt>
-                <dd>
-                  {display(out, t.decimals)} {t.symbol}
-                </dd>
-              </div>
-            ))}
-          </dl>
+          <Rows
+            rows={[
+              ["Du erhältst", `${display(outTokens, token.decimals)} ${token.symbol}`],
+              ["und", `${display(outSol, 9)} SOL`],
+            ]}
+          />
           <ActionButton
-            disabled={outA === 0n || outB === 0n}
-            busy={removing.status.kind === "pending"}
+            disabled={outTokens === 0n || outSol === 0n}
+            busy={removing.busy}
             onClick={() =>
               void removing.send((user) =>
                 client.removeLiquidity(
                   user,
-                  a,
-                  b,
+                  token,
                   burn,
-                  withSlippage(outA, SLIPPAGE),
-                  withSlippage(outB, SLIPPAGE),
+                  withSlippage(outTokens, SLIPPAGE),
+                  withSlippage(outSol, SLIPPAGE),
                 ),
               )
             }

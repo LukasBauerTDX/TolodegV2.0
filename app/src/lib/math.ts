@@ -1,25 +1,67 @@
-// Mirrors programs/moonswap/src/math.rs so quotes match on-chain results exactly.
+// Mirrors programs/moonswap/src/{math,price}.rs so quotes match on-chain results exactly.
 
 const BPS = 10_000n;
+export const Q64 = 1n << 64n;
 
 const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
-export interface Fees {
-  lpFeeBps: bigint;
-  protocolFeeBps: bigint;
+export interface Reserves {
+  sol: bigint;
+  token: bigint;
+}
+export interface Quote {
+  /** SOL paid (buy) or received (sell), after the fee. */
+  sol: bigint;
+  token: bigint;
+  /** Trading fee in lamports. */
+  fee: bigint;
 }
 
-/** Output for an exact input; 0n if the trade is not possible. */
+/** Trade with an exact input: lamports for a buy, tokens for a sell. Null if impossible. */
 export function quoteExactIn(
+  isBuy: boolean,
   amountIn: bigint,
-  reserveIn: bigint,
-  reserveOut: bigint,
-  fees: Fees,
-): bigint {
-  if (amountIn <= 0n || reserveIn <= 0n || reserveOut <= 0n) return 0n;
-  const net = amountIn - ceilDiv(amountIn * (fees.lpFeeBps + fees.protocolFeeBps), BPS);
-  return (net * reserveOut) / (reserveIn + net);
+  { sol, token }: Reserves,
+  feeBps: bigint,
+): Quote | null {
+  if (amountIn <= 0n || sol <= 0n || token <= 0n) return null;
+  if (isBuy) {
+    const fee = ceilDiv(amountIn * feeBps, BPS);
+    const net = amountIn - fee;
+    const out = (net * token) / (sol + net);
+    return out > 0n ? { sol: amountIn, token: out, fee } : null;
+  }
+  const gross = (amountIn * sol) / (token + amountIn);
+  const fee = ceilDiv(gross * feeBps, BPS);
+  return gross > fee ? { sol: gross - fee, token: amountIn, fee } : null;
 }
+
+/** Lamports needed to buy exactly `tokens`; null if the pool holds too few. */
+export function solForTokens(tokens: bigint, r: Reserves, feeBps: bigint): bigint | null {
+  if (tokens >= r.token) return null;
+  const net = ceilDiv(r.sol * tokens, r.token - tokens);
+  return ceilDiv(net * BPS, BPS - feeBps);
+}
+
+/** Lamports per token base unit in Q64.64. */
+export const spotPrice = (r: Reserves): bigint => (r.token > 0n ? (r.sol * Q64) / r.token : 0n);
+export const tokensToLamports = (tokens: bigint, price: bigint) => (tokens * price) / Q64;
+export const lamportsToTokens = (lamports: bigint, price: bigint) =>
+  price > 0n ? (lamports * Q64) / price : 0n;
+
+/** Digits after the decimal point kept when a price is typed in. */
+const PRICE_DIGITS = 15;
+
+/** "0,0123" SOL per whole token -> Q64.64; null if it is not a positive number. */
+export function parsePrice(text: string, decimals: number): bigint | null {
+  const value = parseAmount(text, PRICE_DIGITS);
+  if (!value) return null;
+  const price = (value * Q64) / 10n ** BigInt(PRICE_DIGITS - 9 + decimals);
+  return price > 0n ? price : null;
+}
+/** Q64.64 -> SOL per whole token, for display only. */
+export const priceToNumber = (price: bigint, decimals: number) =>
+  (Number(price) / Number(Q64)) * 10 ** (decimals - 9);
 
 /** Counterpart of `amount` at the current pool ratio, rounded up like on-chain. */
 export function matchingDeposit(amount: bigint, reserve: bigint, reserveOther: bigint): bigint {

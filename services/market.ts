@@ -1,16 +1,17 @@
 // Reads all trades from the blockchain into the database and answers questions about them.
 import { BorshCoder, EventParser, type Idl } from "@anchor-lang/core";
-import type { ConfirmedSignatureInfo } from "@solana/web3.js";
+import { NATIVE_MINT } from "@solana/spl-token";
+import type { ConfirmedSignatureInfo, VersionedTransactionResponse } from "@solana/web3.js";
 import idl from "../app/src/idl/moonswap.json" with { type: "json" };
-import type { Candle, MarketStats, TradeRow } from "../app/src/lib/api.ts";
+import type { Candle, MarketStats, TradeResult, TradeRow } from "../app/src/lib/api.ts";
 import { PROGRAM_ID } from "../app/src/lib/moonswap.ts";
-import type { TopTrader, TradeResult } from "../app/src/lib/social.ts";
 import { connection, db } from "./db.ts";
 
 const POLL_MS = 2_000;
 const PARALLEL_REQUESTS = 5;
 const MAX_CANDLES = 1_000;
 const DAY = 86_400;
+const WSOL = NATIVE_MINT.toBase58();
 
 const parser = new EventParser(PROGRAM_ID, new BorshCoder(idl as Idl));
 
@@ -47,7 +48,6 @@ db.exec(`
     closed_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS closed_by_owner ON closed_positions (owner);
-  CREATE INDEX IF NOT EXISTS closed_by_time ON closed_positions (closed_at);
   CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY CHECK (id = 1), signature TEXT);
 `);
 const insertTrade = db.prepare(
@@ -91,17 +91,22 @@ async function index() {
       // trade is skipped.
       if (!tx) return;
       const { signature } = batch[j]!;
-      if (tx !== "failed") store(signature, tx.meta?.logMessages ?? []);
+      if (tx !== "failed") store(signature, tx);
       saveCursor.run(signature);
     }
   }
 }
 
-function store(signature: string, logs: string[]) {
+function store(signature: string, tx: VersionedTransactionResponse) {
   let n = 0;
   // The JSON IDL uses snake_case names.
-  for (const { name, data } of parser.parseLogs(logs)) {
+  const events = [...parser.parseLogs(tx.meta?.logMessages ?? [])];
+  for (const { name, data } of events) {
     if (name === "Trade") {
+      // Orders filled with outside liquidity have no pool and hence no reserves.
+      const [sol, tokens] = data.reserve_token.isZero()
+        ? [data.sol_amount, data.token_amount]
+        : [data.reserve_sol, data.reserve_token];
       insertTrade.run(
         signature,
         n++,
@@ -111,9 +116,26 @@ function store(signature: string, logs: string[]) {
         data.is_buy ? 1 : 0,
         data.sol_amount.toString(),
         data.token_amount.toString(),
-        Number(data.reserve_sol) / Number(data.reserve_token),
+        Number(sol) / Number(tokens),
         data.timestamp.toNumber(),
       );
+    } else if (name === "FeePaid") {
+      const refund = events.find((e) => e.name === "FeeRefunded")?.data.msw_amount;
+      const value = (BigInt(data.fee.toString()) * 10_000n) / BigInt(data.fee_bps);
+      const trader = data.payer.toBase58();
+      for (const t of externalTrades(tx, trader, value, BigInt(refund?.toString() ?? 0)))
+        insertTrade.run(
+          signature,
+          n++,
+          t.mint,
+          trader,
+          "external",
+          t.isBuy ? 1 : 0,
+          String(t.sol),
+          String(t.tokens),
+          Number(t.sol) / Number(t.tokens),
+          data.timestamp.toNumber(),
+        );
     } else if (name === "PositionClosed") {
       insertClosed.run(
         data.position.toBase58(),
@@ -132,6 +154,50 @@ function store(signature: string, logs: string[]) {
       );
     }
   }
+}
+
+/**
+ * What a swap through 0x exchanged. The program does not see it, but the balances before
+ * and after the transaction tell. `value` is used for swaps from token to token.
+ */
+export function externalTrades(
+  tx: Pick<VersionedTransactionResponse, "meta">,
+  trader: string,
+  value: bigint,
+  mswRefund: bigint,
+): { mint: string; isBuy: boolean; sol: bigint; tokens: bigint }[] {
+  const { meta } = tx;
+  if (!meta) return [];
+  const change = new Map<string, bigint>();
+  // The trader pays for the transaction and is therefore its first account.
+  let sol = BigInt(meta.postBalances[0]! - meta.preBalances[0]! + meta.fee);
+  const known = new Set(meta.preTokenBalances?.map((b) => b.accountIndex));
+  for (const [sign, balances] of [
+    [-1n, meta.preTokenBalances],
+    [1n, meta.postTokenBalances],
+  ] as const) {
+    for (const { accountIndex, mint, owner, uiTokenAmount } of balances ?? []) {
+      if (owner !== trader) continue;
+      const amount = sign * BigInt(uiTokenAmount.amount);
+      if (mint === WSOL) sol += amount;
+      else change.set(mint, (change.get(mint) ?? 0n) + amount);
+      // The deposit of a new account is not part of the price.
+      if (sign === 1n && !known.has(accountIndex))
+        sol += BigInt(meta.postBalances[accountIndex]!) - (mint === WSOL ? amount : 0n);
+    }
+  }
+  const refund = [...change].find(([, amount]) => mswRefund > 0n && amount === mswRefund);
+  if (refund) change.delete(refund[0]);
+  const moved = [...change].filter(([, amount]) => amount !== 0n);
+  const isPair = moved.length === 1;
+  if (!isPair && moved.length !== 2) return [];
+  return moved
+    .map(([mint, amount]) => {
+      const isBuy = amount > 0n;
+      const paid = isBuy ? -sol : sol;
+      return { mint, isBuy, sol: isPair ? paid : value, tokens: isBuy ? amount : -amount };
+    })
+    .filter((t) => t.sol > 0n);
 }
 
 /** Gapless candles up to now; intervals without a trade are flat. */
@@ -231,7 +297,7 @@ export function results(owner: string): TradeResult[] {
   const holdings = new Map<string, { tokens: bigint; cost: bigint }>();
   const spot = db
     .prepare(
-      "SELECT * FROM trades WHERE trader = ? AND kind IN ('swap', 'limitOrder') ORDER BY id",
+      "SELECT * FROM trades WHERE trader = ? AND kind IN ('swap', 'limitOrder', 'external') ORDER BY id",
     )
     .all(owner);
   for (const t of spot) {
@@ -263,23 +329,6 @@ export function results(owner: string): TradeResult[] {
   }
   return list.filter((r) => r.cost > 0).sort((a, b) => b.time - a.time);
 }
-
-/** Most profit with margin positions within the last seven days. */
-export const topTraders = (): Omit<TopTrader, "author">[] =>
-  db
-    .prepare(
-      `SELECT owner, SUM(payout) - SUM(collateral) AS profit, SUM(collateral) AS cost,
-         COUNT(*) AS trades
-       FROM closed_positions WHERE closed_at >= ?
-       GROUP BY owner HAVING profit > 0 ORDER BY profit DESC LIMIT 5`,
-    )
-    .all(Math.floor(Date.now() / 1000) - 7 * DAY)
-    .map((r) => ({
-      address: String(r.owner),
-      profit: Number(r.profit),
-      cost: Number(r.cost),
-      trades: Number(r.trades),
-    }));
 
 export async function keepIndexing(): Promise<never> {
   for (;;) {

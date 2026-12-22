@@ -60,6 +60,8 @@ export function parsePrice(text: string, decimals: number): bigint | null {
   return price > 0n ? price : null;
 }
 /** Q64.64 -> SOL per whole token, for display only. */
+/** Lamports per token base unit as Q64.64. */
+export const toQ64 = (price: number) => BigInt(Math.round(price * 2 ** 64));
 export const priceToNumber = (price: bigint, decimals: number) =>
   (Number(price) / Number(Q64)) * 10 ** (decimals - 9);
 

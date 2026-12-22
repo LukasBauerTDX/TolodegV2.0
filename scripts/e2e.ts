@@ -2,8 +2,7 @@
 //   npm run localnet    (first terminal)
 //   npm run setup && npm run test:e2e
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { Keypair, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { createPrivateKey, sign } from "node:crypto";
+import { Keypair, PublicKey, SystemProgram, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -24,18 +23,21 @@ import {
   STAKE_REWARDS,
   estimateRefund,
   feeBps,
+  feeOf,
   quoteTwoHop,
   reservesOf,
   shareMintAddress,
   viewPosition,
   type Token,
 } from "../app/src/lib/moonswap.ts";
-import type { TradeResult } from "../app/src/lib/social.ts";
-import { RPC_URL, connect, loadWallet, requireLocalnet, send } from "./common.ts";
+import type { TradeResult, ZeroExInfo, ZeroExQuote } from "../app/src/lib/api.ts";
+import { compile, loadLookupTables, routeInstructions } from "../app/src/lib/zeroex.ts";
+import { RPC_URL, connect, loadWallet, requireLocalnet, send, sendVersioned } from "./common.ts";
 import { ONE_SOL, UNIT, listToken } from "./market.ts";
 
 requireLocalnet();
 const PORT = 8799;
+const MOCK = "http://127.0.0.1:8798";
 const connection = await connect();
 const admin = loadWallet();
 const client = new MoonSwapClient(connection);
@@ -67,13 +69,21 @@ const balance = (t: Token) => client.balance(me, t);
 
 const dir = mkdtempSync(join(tmpdir(), "moonswap-e2e-"));
 writeFileSync(join(dir, "keeper.json"), JSON.stringify([...(await newWallet(5n)).secretKey]));
-const env = { ...process.env, RPC_URL, PORT: String(PORT), DB: join(dir, "api.db") };
-const services = ["api", "keeper"].map((name) =>
-  spawn(process.execPath, ["--import", "tsx", `services/${name}.ts`], {
-    env: { ...env, WALLET: join(dir, "keeper.json") },
+const env = {
+  ...process.env,
+  RPC_URL,
+  DB: join(dir, "api.db"),
+  API_URL: `http://127.0.0.1:${PORT}`,
+  ZEROEX_URL: MOCK,
+  GECKO_URL: `${MOCK}/api/v2`,
+  TOKEN_LIST: "deployments/mock-tokens.json",
+};
+const launch = (file: string, more: Record<string, string>) =>
+  spawn(process.execPath, ["--import", "tsx", file, "--quiet"], {
+    env: { ...env, ...more },
     stdio: ["ignore", "inherit", "inherit"],
-  }),
-);
+  });
+const services = [launch("scripts/mock-0x.ts", { PORT: "8798" })];
 
 async function run(ixs: TransactionInstruction[]) {
   const tx = new Transaction({ feePayer: me, recentBlockhash: me.toBase58() }).add(...ixs);
@@ -115,6 +125,16 @@ async function market(isBuy: boolean, amountIn: bigint) {
 }
 
 try {
+  await until("mock of 0x is ready", () =>
+    fetch(MOCK).then(
+      () => true,
+      () => false,
+    ),
+  );
+  services.push(
+    launch("services/api.ts", { PORT: String(PORT) }),
+    launch("services/keeper.ts", { WALLET: join(dir, "keeper.json") }),
+  );
   await market(true, 5n * ONE_SOL);
   await market(false, 100n * UNIT);
 
@@ -201,10 +221,16 @@ try {
   await until("staking earns SOL", async () => {
     return claimable((await client.stakePool())!, (await client.stakeOf(me))!) > 0n;
   });
-  const [vault, mswStaked] = [await client.tokenBalance(STAKE_REWARDS), await balance(msw)];
-  await run(await client.unstake(me, msw, 0n));
-  // Only the vault shows it: a few seconds earn less than the network fee.
-  assert((await client.tokenBalance(STAKE_REWARDS)) < vault);
+  const mswStaked = await balance(msw);
+  const claim = await send(connection, user, await client.unstake(me, msw, 0n));
+  // Look at the vault in this transaction only: the reward of a few seconds is less than the network
+  // fee, and keepers keep paying into the vault.
+  const { meta, transaction } = (await connection.getTransaction(claim, {
+    commitment: "confirmed",
+    maxSupportedTransactionVersion: 0,
+  }))!;
+  const vault = transaction.message.staticAccountKeys.findIndex((k) => k.equals(STAKE_REWARDS));
+  assert(meta!.postBalances[vault]! < meta!.preBalances[vault]!);
   await run(await client.unstake(me, msw, 5n * UNIT));
   assert.equal(await balance(msw), mswStaked + 5n * UNIT);
 
@@ -222,37 +248,78 @@ try {
   const mine = await get(`/trades?trader=${me.toBase58()}`);
   assert.equal(mine.filter((t: any) => t.kind === "liquidation").length, 1);
 
-  // Profile and shared trade
-  const origin = "http://localhost:5173";
-  const request = async (method: string, path: string, body?: object, session = "") => {
-    const response = await fetch(`http://127.0.0.1:${PORT}${path}`, {
-      method,
-      headers: { origin, authorization: `Bearer ${session}`, "content-type": "application/json" },
-      body: body && JSON.stringify(body),
-    });
-    return { status: response.status, body: await response.json() };
-  };
-  const { nonce, message } = (await request("POST", "/challenge", { address: me.toBase58() })).body;
-  const key = createPrivateKey({
-    key: Buffer.concat([
-      Buffer.from("302e020100300506032b657004220420", "hex"),
-      user.secretKey.subarray(0, 32),
-    ]),
-    format: "der",
-    type: "pkcs8",
-  });
-  const signature = sign(null, Buffer.from(message), key).toString("base64");
-  const session = (await request("POST", "/session", { nonce, signature })).body.token;
   const results: TradeResult[] = await get(`/results?owner=${me.toBase58()}`);
   // Long, short, take-profit and liquidation, plus the spot sale and the hop
   const count = (kind: string) => results.filter((r) => r.kind === kind).length;
   assert.deepEqual([count("long"), count("short"), count("spot")], [3, 1, 2]);
   assert.equal(results.filter((r) => r.liquidated).length, 1);
-  const win = results.find((r) => r.kind === "long" && r.proceeds > r.cost)!;
-  const post = await request("POST", "/posts", { text: "gm", result: win.key }, session);
-  assert.equal(post.status, 200);
-  assert.deepEqual(post.body.result, win);
-  assert.equal((await request("POST", "/posts", { text: "gm" }, "nobody")).status, 401);
+
+  // --- 0x: tokens whose pools the app does not vouch for
+  const info: ZeroExInfo = await get("/0x/info");
+  assert(info.enabled && info.lookupTable && info.tokens.length === 2);
+  const [orbit, nova] = await client.tokens(info.tokens.map((t) => new PublicKey(t.mint)));
+  assert(orbit && nova);
+  const swapThroughZeroEx = async (from: Token, to: Token, amount: bigint, value?: bigint) => {
+    const [fromSol, toSol] = [from === SOL, to === SOL];
+    const params = new URLSearchParams({
+      sell: from.mint.toBase58(),
+      buy: to.mint.toBase58(),
+      amount: String(fromSol ? amount - feeOf(amount, config) : amount),
+      taker: me.toBase58(),
+      slippage: "50",
+    });
+    const quote: ZeroExQuote = await get(`/0x/quote?${params}`);
+    const out = BigInt(quote.amountOut);
+    const fee = feeOf(fromSol ? amount : toSol ? out : value!, config);
+    const before = [await balance(to), await balance(msw!)];
+    const ixs = await client.externalSwap(me, routeInstructions(quote, me), fee, config, msw!);
+    const tables = await loadLookupTables(connection, [...quote.lookupTables, info.lookupTable!]);
+    assert.equal(tables.length, 2);
+    await sendVersioned(connection, user, ixs, tables);
+    const size = compile(me, me.toBase58(), ixs, tables).serialize().length;
+    const gain = (await balance(to)) - before[0]!;
+    if (toSol) close(gain, out - fee, 5n);
+    else assert.equal(gain, out);
+    const refund = (await balance(msw!)) - before[1]!;
+    close(refund, estimateRefund(fee, null, await client.pools(), config, 1n << 63n));
+    console.log({ through0x: `${from.symbol} -> ${to.symbol}`, out, fee, refund, bytes: size });
+    return out;
+  };
+  const orbits = await swapThroughZeroEx(SOL, orbit, 2n * ONE_SOL);
+  await swapThroughZeroEx(orbit, nova, orbits / 4n, ONE_SOL / 2n);
+  await swapThroughZeroEx(orbit, SOL, orbits / 4n);
+
+  // Limit orders without a pool: the keeper delivers through 0x.
+  const place = async (isBuy: boolean, amount: bigint, minimum: bigint) =>
+    run(await client.placeOrder(me, orbit, isBuy, amount, minimum, 0n, msw!, false));
+  const held = [await balance(orbit), await balance(msw)];
+  await place(true, ONE_SOL, (orbits * 49n) / 100n);
+  await place(true, ONE_SOL, orbits); // far below the market: stays open
+  await until("keeper fills a buy through 0x", async () => (await client.orders(me)).length === 1);
+  assert((await balance(orbit)) >= held[0]! + (orbits * 49n) / 100n);
+  assert((await balance(msw)) > held[1]!);
+  await place(false, orbits / 4n, (ONE_SOL * 48n) / 100n);
+  await until("keeper fills a sale through 0x", async () => (await client.orders(me)).length === 1);
+  await run(await client.cancelOrder((await client.orders(me))[0]!, orbit));
+
+  // The indexer reads those trades from balances: 3 swaps (one with two sides), 2 orders.
+  const isExternal = (t: any) => [orbit, nova].some((x) => x.mint.toBase58() === t.pool);
+  await until("API has the trades through 0x", async () => {
+    const all = await get(`/trades?trader=${me.toBase58()}`);
+    return all.filter(isExternal).length === 6;
+  });
+  const trades = await get(`/trades?trader=${me.toBase58()}`);
+  const first = trades.findLast((t: any) => t.pool === orbit.mint.toBase58());
+  assert.deepEqual([first.kind, first.isBuy, BigInt(first.tokens)], ["external", true, orbits]);
+  close(BigInt(first.sol), 2n * ONE_SOL, 1n);
+
+  await until("prices from outside", async () => {
+    const stats = (await get("/external/stats"))[orbit.mint.toBase58()];
+    return stats && Math.abs(stats.price / first.price - 1) < 0.02;
+  });
+  const chart = await get(`/external/candles?mint=${orbit.mint.toBase58()}&interval=60`);
+  assert(Math.abs(chart.at(-1).close / first.price - 1) < 0.02);
+  assert.equal((await get("/0x/quote?sell=x")).error, "Invalid address.");
   console.log("e2e ok");
 } finally {
   for (const service of services) service.kill();

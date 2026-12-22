@@ -5,10 +5,10 @@
 //   2. initialize the program and fill the reward vault
 //   3. open the MSW/SOL pool and make it the price source for refunds
 //   4. open the SOL lending pool that funds long positions, and MSW staking
+//   5. create the address lookup table for trades through 0x
 import BN from "bn.js";
 import { TOKEN_2022_PROGRAM_ID, createTransferCheckedInstruction } from "@solana/spl-token";
 import { PublicKey, SystemProgram, type Connection, type Keypair } from "@solana/web3.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { parseAmount } from "../app/src/lib/math.ts";
 import {
   CONFIG,
@@ -20,7 +20,8 @@ import {
   lendPoolAddress,
   type ConfigParams,
 } from "../app/src/lib/moonswap.ts";
-import { connect, loadWallet, send } from "./common.ts";
+import { connect, createLookupTable, loadWallet, send } from "./common.ts";
+import { deployment, remember } from "./deployment.ts";
 import { createToken } from "./token.ts";
 
 const DECIMALS = 9;
@@ -38,11 +39,8 @@ const METADATA_URI = process.env.MSW_METADATA_URI ?? "";
 
 async function createMsw(connection: Connection, admin: Keypair): Promise<PublicKey> {
   // Remembered per cluster so that an interrupted run does not mint a second MSW.
-  const file = `deployments/${await connection.getGenesisHash()}.json`;
-  if (existsSync(file)) {
-    const known = new PublicKey(JSON.parse(readFileSync(file, "utf8")).mswMint);
-    if (await connection.getAccountInfo(known)) return known;
-  }
+  const known = deployment(cluster).mswMint;
+  if (known && (await connection.getAccountInfo(new PublicKey(known)))) return new PublicKey(known);
   const mint = await createToken(connection, admin, {
     name: "MoonSwap",
     symbol: "MSW",
@@ -50,13 +48,13 @@ async function createMsw(connection: Connection, admin: Keypair): Promise<Public
     decimals: DECIMALS,
     supply: SUPPLY,
   });
-  mkdirSync("deployments", { recursive: true });
-  writeFileSync(file, JSON.stringify({ mswMint: mint.toBase58() }, null, 2) + "\n");
+  remember(cluster, { mswMint: mint.toBase58() });
   return mint;
 }
 
 const connection = await connect();
 const admin = loadWallet();
+const cluster = await connection.getGenesisHash();
 const client = new MoonSwapClient(connection);
 const { methods } = client.program;
 console.log(`Admin   ${admin.publicKey.toBase58()}`);
@@ -140,5 +138,12 @@ if (!(await connection.getAccountInfo(lendPoolAddress(SOL.mint)))) {
 if (!(await client.stakePool())) {
   await send(connection, admin, await client.createStakePool(admin.publicKey, msw));
 }
+const table = deployment(cluster).lookupTable;
+if (!table || !(await connection.getAccountInfo(new PublicKey(table)))) {
+  const accounts = client.commonAccounts((await client.config())!);
+  const created = await createLookupTable(connection, admin, accounts);
+  remember(cluster, { lookupTable: created.toBase58() });
+}
+console.log(`Lookup  ${deployment(cluster).lookupTable} (LOOKUP_TABLE for api and keeper)`);
 console.log(`Pool    ${pool.address.toBase58()} (MSW/SOL)`);
 console.log("Done.");

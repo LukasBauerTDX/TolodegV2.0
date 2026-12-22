@@ -10,9 +10,16 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { INTERVALS, fetchCandles, hasHistory, type Candle, type Interval } from "../lib/api.ts";
+import {
+  INTERVALS,
+  fetchCandles,
+  fetchExternalCandles,
+  hasHistory,
+  type Candle,
+  type Interval,
+} from "../lib/api.ts";
 import { compact, formatPrice, percent, priceDigits } from "../lib/format.ts";
-import { useRemote } from "../lib/useMoonSwap.ts";
+import { useRemote, type Market } from "../lib/useMoonSwap.ts";
 import { Choice } from "./ui.tsx";
 
 const css = (name: string) =>
@@ -33,9 +40,15 @@ const OPTIONS = Object.fromEntries(Object.keys(INTERVALS).map((k) => [k, k])) as
   string
 >;
 
-export function Chart(props: { pool: string; symbol: string; decimals: number; markers: Marker[] }) {
-  const { pool, symbol, decimals, markers } = props;
-  const [interval, setInterval] = useState<Interval>("1m");
+/** GeckoTerminal, the source for markets without a pool, has nothing shorter than a minute. */
+const { "15s": _, ...rest } = OPTIONS;
+const EXTERNAL_OPTIONS = rest as typeof OPTIONS;
+
+export function Chart({ market, markers }: { market: Market; markers: Marker[] }) {
+  const { symbol, decimals } = market.token;
+  const isExternal = !market.pool;
+  const pool = (market.pool?.address ?? market.token.mint).toBase58();
+  const [interval, setInterval] = useState<Interval>(market.pool ? "1m" : "15m");
   const [hovered, setHovered] = useState<number | null>(null);
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<{
@@ -46,16 +59,17 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
 
   const load = useCallback(async () => {
     const scale = 10 ** (decimals - 9);
-    return (await fetchCandles(pool, interval)).map((c) => ({
+    const candles = await (isExternal ? fetchExternalCandles : fetchCandles)(pool, interval);
+    return candles.map((c) => ({
       ...c,
       open: c.open * scale,
       high: c.high * scale,
       low: c.low * scale,
       close: c.close * scale,
-      volume: c.volume / 1e9,
+      volume: isExternal ? c.volume : c.volume / 1e9,
     }));
-  }, [pool, interval, decimals]);
-  const { data, failed } = useRemote(load, 3_000);
+  }, [pool, isExternal, interval, decimals]);
+  const { data, failed } = useRemote(load, isExternal ? 20_000 : 3_000);
   const candles = useRef<Candle[]>([]);
   candles.current = data ?? [];
 
@@ -116,6 +130,7 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
         formatter: (p: number) => formatPrice(p, last),
       },
     });
+    api.timeScale().applyOptions({ secondsVisible: INTERVALS[interval] < 60 });
     const [up, down] = [css("--up-soft"), css("--down-soft")];
     price.setData(list.map((c) => ({ ...c, time: localTime(c.time) })));
     volume.setData(
@@ -166,7 +181,7 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
   return (
     <section className="panel chart" aria-label={`Price chart ${symbol}/SOL`}>
       <div className="chart-head">
-        <Choice label="Interval" options={OPTIONS} value={interval} onChange={setInterval} />
+        <Choice label="Interval" options={isExternal ? EXTERNAL_OPTIONS : OPTIONS} value={interval} onChange={setInterval} />
         {candle && (
           <p className="ohlc">
             {(
@@ -185,7 +200,7 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
               <b>{percent(change, 2, true)}</b>
             </span>
             <span>
-              Vol. <b>{compact(candle.volume)} SOL</b>
+              Vol. <b>{compact(candle.volume)}{isExternal ? "" : " SOL"}</b>
             </span>
           </p>
         )}
@@ -194,6 +209,14 @@ export function Chart(props: { pool: string; symbol: string; decimals: number; m
         <div ref={element} className="chart-canvas" />
         {message && <p className="chart-message">{message}</p>}
       </div>
+      {isExternal && (
+        <p className="source">
+          Chart data by{" "}
+          <a href="https://www.geckoterminal.com" target="_blank" rel="noreferrer">
+            GeckoTerminal
+          </a>
+        </p>
+      )}
     </section>
   );
 }

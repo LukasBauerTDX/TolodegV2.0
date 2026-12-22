@@ -32,6 +32,8 @@ pub enum MoonSwapError {
     OpenInterestExceeded,
     #[msg("Price is too far from its recent average, try again shortly")]
     PriceDeviation,
+    #[msg("Stop orders need a pool that provides the price")]
+    StopNeedsPool,
     #[msg("Neither liquidation nor stop/take-profit price is reached")]
     TriggerNotReached,
 }

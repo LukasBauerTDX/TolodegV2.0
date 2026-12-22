@@ -17,13 +17,15 @@ import {
   Choice,
   Rows,
   StatusMessage,
-  TokenSelect,
   spendable,
 } from "./ui.tsx";
+import { TokenPicker } from "./Picker.tsx";
 
 export function LendView({ exchange }: { exchange: Exchange }) {
   const [mint, setMint] = useState(SOL.mint.toBase58());
-  const tokens = exchange.tokens.filter((t) => exchange.lendPoolFor(t.mint));
+  const tokens = exchange.lendPools
+    .map((l) => exchange.tokenAt(l.state.mint.toBase58()))
+    .filter((t) => t !== undefined);
   const token = tokens.find((t) => t.mint.toBase58() === mint) ?? tokens[0];
   const pool = token && exchange.lendPoolFor(token.mint);
   return (
@@ -40,7 +42,7 @@ export function LendView({ exchange }: { exchange: Exchange }) {
           token={token}
           pool={pool}
           select={
-            <TokenSelect label="Token" tokens={tokens} value={token} onChange={setMint} />
+            <TokenPicker label="Token" tokens={tokens} value={token} onChange={setMint} />
           }
         />
       ) : (

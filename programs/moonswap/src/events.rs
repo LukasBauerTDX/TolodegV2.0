@@ -9,7 +9,8 @@ pub enum TradeKind {
     Liquidation,
 }
 
-/// Emitted for every trade against a pool; charts are built from these.
+/// Emitted for every trade against a pool; charts are built from these. Orders filled with
+/// outside liquidity carry the token mint as `pool` and no reserves.
 #[event]
 pub struct Trade {
     pub pool: Pubkey,
@@ -31,6 +32,16 @@ pub struct FeeRefunded {
     pub trader: Pubkey,
     pub fee: u64,
     pub msw_amount: u64,
+}
+
+/// Trading fee of a swap that used outside liquidity in the same transaction.
+#[event]
+pub struct FeePaid {
+    pub payer: Pubkey,
+    pub fee: u64,
+    /// Fee rate the app was supposed to charge, to tell the size of the trade.
+    pub fee_bps: u16,
+    pub timestamp: i64,
 }
 
 #[event]

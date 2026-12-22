@@ -115,7 +115,6 @@ export function WalletButton() {
         {address.slice(0, 4)}…{address.slice(-4)}
       </summary>
       <div>
-        <a href={`#/u/${address}`}>My profile</a>
         <button type="button" onClick={() => void copy()}>
           {copied ? "Copied" : "Copy address"}
         </button>

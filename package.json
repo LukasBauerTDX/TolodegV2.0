@@ -17,6 +17,7 @@
     "api": "tsx services/api.ts",
     "keeper": "tsx services/keeper.ts",
     "demo": "tsx scripts/demo.ts",
+    "mock-0x": "tsx scripts/mock-0x.ts",
     "test:e2e": "tsx scripts/e2e.ts",
     "dev": "vite app",
     "build": "tsc --noEmit && vite build app",
@@ -24,6 +25,7 @@
   },
   "dependencies": {
     "@anchor-lang/core": "^1.2.2",
+    "@fontsource-variable/inter": "^5.3.2",
     "@solana/spl-token": "^0.4.15",
     "@solana/spl-token-metadata": "^0.1.6",
     "@solana/wallet-adapter-base": "^0.9.28",

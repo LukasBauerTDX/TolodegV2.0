@@ -1,94 +1,79 @@
 import { useState } from "react";
-import { display, editable, percent } from "../lib/format.ts";
-import { parseAmount, quoteExactIn, spotPrice, withSlippage } from "../lib/math.ts";
-import { SOL, feeBps, quoteTwoHop, reservesOf, type Token } from "../lib/moonswap.ts";
+import { display, editable } from "../lib/format.ts";
+import { parseAmount } from "../lib/math.ts";
+import { SOL } from "../lib/moonswap.ts";
 import { useBalances, useSend, type Exchange } from "../lib/useMoonSwap.ts";
+import { useRoute } from "../lib/useRoute.ts";
+import { TokenPicker } from "./Picker.tsx";
 import {
   ActionButton,
   AmountField,
-  FeeRefund,
-  NetworkFee,
-  Rows,
+  Choice,
+  RouteSummary,
+  SLIPPAGE,
   StatusMessage,
-  TokenSelect,
   spendable,
+  type Slippage,
 } from "./ui.tsx";
-
-const SLIPPAGE = 50n;
 
 /** Simple exchange of any token for any other. */
 export function SwapView({ exchange }: { exchange: Exchange }) {
-  const { client, config, pools, tokens, msw } = exchange;
+  const { client, tokens, msw, addToken, zeroEx } = exchange;
   const [mints, setMints] = useState([SOL.mint.toBase58(), msw.mint.toBase58()]);
   const [text, setText] = useState("");
+  const [slippage, setSlippage] = useState<Slippage>("50");
   const { status, send, busy, reset } = useSend(exchange.refresh);
   const find = (mint: string | undefined) => tokens.find((t) => t.mint.toBase58() === mint);
   const from = find(mints[0]) ?? SOL;
   const to = find(mints[1]) ?? tokens.find((t) => t !== from) ?? SOL;
-  const balanceOf = useBalances(client, [from, to], exchange.version);
-  const poolOf = (token: Token) => pools.find((p) => p.state.tokenMint.equals(token.mint));
+  const balanceOf = useBalances(client, [from, to, SOL], exchange.version);
 
   const amount = parseAmount(text, from.decimals);
-  const fee = feeBps(config);
-  const [first, second] = [poolOf(from), poolOf(to)];
-  let trades: Parameters<typeof FeeRefund>[0]["trades"] = [];
-  if (amount && from === SOL && second) {
-    const quote = quoteExactIn(true, amount, reservesOf(second), fee);
-    if (quote) trades = [{ quote, pool: second }];
-  } else if (amount && to === SOL && first) {
-    const quote = quoteExactIn(false, amount, reservesOf(first), fee);
-    if (quote) trades = [{ quote, pool: first }];
-  } else if (amount && first && second && first !== second) {
-    const hop = quoteTwoHop(first, second, amount, fee);
-    if (hop)
-      trades = [
-        { quote: hop.first, pool: first },
-        { quote: hop.second, pool: second },
-      ];
-  }
-  const last = trades.at(-1)?.quote;
-  const output = last && (to === SOL ? last.sol : last.token);
-  // Output compared with a tiny trade at the current prices.
-  const ideal = trades.reduce((value, { quote, pool }) => {
-    const price = Number(spotPrice(reservesOf(pool))) / 2 ** 64;
-    return pool === second && to !== SOL
-      ? (value * (1 - Number(quote.fee) / Number(quote.sol))) / price
-      : value * price * (1 - Number(quote.fee) / Number(quote.sol + quote.fee));
-  }, Number(amount ?? 0n));
-  const impact = output ? 1 - Number(output) / ideal : 0;
-
+  const { route, loading, error } = useRoute({
+    exchange,
+    from,
+    to,
+    amount,
+    slippageBps: BigInt(slippage),
+  });
   const balance = balanceOf(from);
   const lacking = amount !== null && balance !== undefined && amount > balance;
+  const solLeft = balanceOf(SOL);
+  const lacksFee = Boolean(route?.feeOnTop && solLeft !== undefined && route.fee > solLeft);
   const choose = (side: 0 | 1, mint: string) => {
     reset();
-    const other = mints[1 - side];
-    const next = [...mints];
+    const shown = [from.mint.toBase58(), to.mint.toBase58()];
+    const next = [...shown];
     // Choosing the token of the other side swaps the two.
-    if (other === mint) next[1 - side] = mints[side]!;
+    if (shown[1 - side] === mint) next[1 - side] = shown[side]!;
     next[side] = mint;
     setMints(next);
   };
   const submit = async () => {
-    if (!amount || !output) return;
-    const ok = await send((user) =>
-      trades.length === 2
-        ? client.swapTwoHop(user, from, to, amount, withSlippage(output, SLIPPAGE), config, msw)
-        : client.swap(
-            user,
-            from === SOL ? to : from,
-            from === SOL,
-            trades[0]!.quote,
-            SLIPPAGE,
-            config,
-            msw,
-          ),
-    );
-    if (ok) setText("");
+    if (route && (await send(route.build))) setText("");
   };
+  const picker = (side: 0 | 1) => (
+    <TokenPicker
+      label={side === 0 ? "Token to pay" : "Token to receive"}
+      tokens={tokens}
+      value={side === 0 ? from : to}
+      onChange={(mint) => choose(side, mint)}
+      onAdd={zeroEx.enabled ? addToken : undefined}
+    />
+  );
 
   return (
-    <section className="card">
-      <h1>Swap</h1>
+    <section className="card swap">
+      <div className="card-head">
+        <h1>Swap</h1>
+        <Choice
+          label="Slippage tolerance"
+          className="inline"
+          options={SLIPPAGE}
+          value={slippage}
+          onChange={setSlippage}
+        />
+      </div>
       <AmountField
         label="You pay"
         value={text}
@@ -96,9 +81,7 @@ export function SwapView({ exchange }: { exchange: Exchange }) {
           reset();
           setText(value);
         }}
-        unit={
-          <TokenSelect label="Token to pay" tokens={tokens} value={from} onChange={(m) => choose(0, m)} />
-        }
+        unit={picker(0)}
         balance={{
           amount: balance,
           token: from,
@@ -111,37 +94,41 @@ export function SwapView({ exchange }: { exchange: Exchange }) {
         aria-label="Switch direction"
         onClick={() => choose(0, to.mint.toBase58())}
       >
-        ↓
+        <svg viewBox="0 0 16 16" width={16} height={16} aria-hidden>
+          <path
+            d="M5 2v11M2 10l3 3 3-3M11 14V3M8 6l3-3 3 3"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.5}
+          />
+        </svg>
       </button>
       <AmountField
         label="You receive"
-        value={output ? display(output, to.decimals) : ""}
-        unit={
-          <TokenSelect label="Token to receive" tokens={tokens} value={to} onChange={(m) => choose(1, m)} />
-        }
+        value={route ? display(route.output, to.decimals) : ""}
+        placeholder={loading ? "…" : "0"}
+        unit={picker(1)}
         balance={{ amount: balanceOf(to), token: to }}
       />
-      {output && (
-        <>
-          <Rows
-            rows={[
-              ["At least", `${display(withSlippage(output, SLIPPAGE), to.decimals)} ${to.symbol}`],
-              impact > 0.03
-                ? ["Price impact", percent(impact), "warn"]
-                : ["Price impact", percent(impact)],
-              ["Network fee", <NetworkFee />],
-            ]}
-          />
-          <FeeRefund exchange={exchange} trades={trades} />
-        </>
+      {route && amount && (
+        <RouteSummary route={route} from={from} to={to} amount={amount} msw={msw} hideOutput />
       )}
-      <ActionButton disabled={!output || lacking} busy={busy} onClick={() => void submit()}>
+      <ActionButton
+        disabled={!route || lacking || lacksFee}
+        busy={busy}
+        onClick={() => void submit()}
+      >
         {lacking
           ? `Not enough ${from.symbol}`
-          : amount && !output
-            ? "No pool for this amount"
-            : "Swap"}
+          : lacksFee
+            ? "Not enough SOL for the fee"
+            : loading && !route
+              ? "Finding the best route…"
+              : amount && !route
+                ? "No route for this amount"
+                : "Swap"}
       </ActionButton>
+      {error && <p className="notice error">{error}</p>}
       <StatusMessage status={status} />
     </section>
   );

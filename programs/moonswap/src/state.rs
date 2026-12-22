@@ -49,6 +49,10 @@ impl ConfigParams {
         Ok(())
     }
 
+    pub fn total_fee_bps(&self) -> u16 {
+        self.lp_fee_bps + self.protocol_fee_bps
+    }
+
     pub fn fees(&self) -> Fees {
         Fees {
             lp_bps: self.lp_fee_bps,
@@ -309,7 +313,9 @@ impl LendPool {
 #[derive(InitSpace)]
 pub struct Order {
     pub owner: Pubkey,
-    pub pool: Pubkey,
+    pub token_mint: Pubkey,
+    /// None if the token has no pool here; then only `fill_order` can complete the order.
+    pub pool: Option<Pubkey>,
     pub id: u64,
     pub is_buy: bool,
     /// SOL for buys, tokens for sells.

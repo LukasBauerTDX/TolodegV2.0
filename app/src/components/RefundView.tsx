@@ -13,6 +13,7 @@ export function RefundView({ exchange }: { exchange: Exchange }) {
     ["Reserve", amount(rewardVault)],
   ];
   const markets = pools.filter((p) => p.state.refundsEnabled).map((p) => exchange.tokenOf(p).symbol);
+  if (exchange.zeroEx.enabled) markets.push("everything routed through 0x");
   return (
     <section className="card wide">
       <h1>Fees back in MSW</h1>

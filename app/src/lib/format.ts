@@ -10,6 +10,8 @@ const short = new Intl.NumberFormat("en-US", { notation: "compact", maximumSigni
 /** Rounded for reading. */
 export const display = (amount: bigint, decimals: number) =>
   join(rounded.formatToParts(Number(formatAmount(amount, decimals))));
+/** Six significant digits. */
+export const significant = (amount: number) => join(rounded.formatToParts(amount));
 /** Rounded, with "M" and the like for big numbers. */
 export const compact = (amount: number) =>
   Math.abs(amount) < 100_000
@@ -17,6 +19,8 @@ export const compact = (amount: number) =>
         new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4 }).formatToParts(amount),
       )
     : short.format(amount);
+export const usd = (amount: number) =>
+  `$${short.format(amount >= 1 ? Math.round(amount) : amount)}`;
 /** Lamports as SOL with at most four decimals, for tables. */
 export const sol = (lamports: bigint, signed = false) =>
   join(

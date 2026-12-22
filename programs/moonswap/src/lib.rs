@@ -125,6 +125,14 @@ pub mod moonswap {
         instructions::execute_order(ctx)
     }
 
+    pub fn fill_order(ctx: Context<FillOrder>, amount_out: u64) -> Result<()> {
+        instructions::fill_order(ctx, amount_out)
+    }
+
+    pub fn pay_fee(ctx: Context<PayFee>, lamports: u64) -> Result<()> {
+        instructions::pay_fee(ctx, lamports)
+    }
+
     pub fn create_lend_pool(ctx: Context<CreateLendPool>) -> Result<()> {
         instructions::create_lend_pool(ctx)
     }

@@ -15,12 +15,13 @@ import {
   Connection,
   PublicKey,
   SystemProgram,
-  type TransactionInstruction,
+  TransactionInstruction,
 } from "@solana/web3.js";
 import BN from "bn.js";
 import idl from "../idl/moonswap.json" with { type: "json" };
 import type { Moonswap } from "../idl/moonswap.ts";
 import {
+  Q64,
   lamportsToTokens,
   matchingDeposit,
   quoteExactIn,
@@ -67,10 +68,13 @@ export const SOL: Token = {
 export const PROGRAM_ID = new PublicKey(idl.address);
 const METAPLEX_ID = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 const COMPUTE_UNIT_LIMIT = 250_000;
+/** Routes of 0x can pass through several exchanges. */
+const EXTERNAL_COMPUTE_UNIT_LIMIT = 1_000_000;
 const PRIORITY_MICRO_LAMPORTS = 10_000;
 /** Base fee plus priority fee of a transaction built here. */
-export const NETWORK_FEE_LAMPORTS =
-  5_000n + BigInt((COMPUTE_UNIT_LIMIT * PRIORITY_MICRO_LAMPORTS) / 1_000_000);
+const networkFee = (units: number) => 5_000n + BigInt((units * PRIORITY_MICRO_LAMPORTS) / 1_000_000);
+export const NETWORK_FEE_LAMPORTS = networkFee(COMPUTE_UNIT_LIMIT);
+export const EXTERNAL_NETWORK_FEE_LAMPORTS = networkFee(EXTERNAL_COMPUTE_UNIT_LIMIT);
 
 // See programs/moonswap/src/constants.rs
 export const MIN_COLLATERAL = 10_000_000n;
@@ -131,6 +135,13 @@ export const reservesOf = (pool: Pool): Reserves => ({
 export const feeBps = (config: ConfigState) =>
   BigInt(config.params.lpFeeBps + config.params.protocolFeeBps);
 
+/** Q64.64 price at which an order would be filled. */
+export const limitPrice = ({ state: o }: Order) => {
+  const [paid, wanted] = [big(o.amountIn), big(o.minAmountOut)];
+  const [sol, tokens] = o.isBuy ? [paid, wanted] : [wanted, paid];
+  return tokens > 0n ? (sol * Q64) / tokens : 0n;
+};
+
 export function remainingToday(config: ConfigState, now = Date.now() / 1000): bigint {
   const sameDay = config.refundDay.toNumber() === Math.floor(now / 86_400);
   const left = big(config.params.dailyRefundCap) - (sameDay ? big(config.refundedToday) : 0n);
@@ -143,18 +154,23 @@ export function remainingToday(config: ConfigState, now = Date.now() / 1000): bi
  */
 export function estimateRefund(
   fee: bigint,
-  pool: Pool,
+  /** Null for trades through 0x, which always earn a refund. */
+  pool: Pool | null,
   pools: Pool[],
   config: ConfigState,
   vaultBalance: bigint,
 ): bigint {
   const reference = pools.find((p) => config.referencePool?.equals(p.address));
-  if (!reference || !pool.state.refundsEnabled) return 0n;
+  if (!reference || (pool && !pool.state.refundsEnabled)) return 0n;
   const lamports = (fee * BigInt(config.params.refundBps)) / 10_000n;
   const price = [spotPrice(reservesOf(reference)), big(reference.state.slowPrice[0])];
   const msw = lamportsToTokens(lamports, price[0]! > price[1]! ? price[0]! : price[1]!);
   return [msw, remainingToday(config), vaultBalance].reduce((a, b) => (a < b ? a : b));
 }
+
+/** Fee for a trade worth `lamports`, fee included. Rounded up like in the program. */
+export const feeOf = (lamports: bigint, config: ConfigState) =>
+  (lamports * feeBps(config) + 9_999n) / 10_000n;
 
 /** token -> SOL -> token */
 export function quoteTwoHop(from: Pool, to: Pool, amountIn: bigint, fee: bigint) {
@@ -623,7 +639,10 @@ export class MoonSwapClient {
 
   // --- limit and stop orders
 
-  /** `stopPrice` 0n makes it a plain limit order. */
+  /**
+   * `stopPrice` 0n makes it a plain limit order. Without `hasPool` only outside liquidity can
+   * fill the order.
+   */
   async placeOrder(
     owner: PublicKey,
     token: Token,
@@ -632,6 +651,7 @@ export class MoonSwapClient {
     minAmountOut: bigint,
     stopPrice: bigint,
     msw: Token,
+    hasPool = true,
   ): Promise<TransactionInstruction[]> {
     const id = newId();
     const order = orderAddress(owner, id);
@@ -645,7 +665,7 @@ export class MoonSwapClient {
         .placeOrder(bn(id), isBuy, bn(amountIn), bn(minAmountOut), bn(stopPrice))
         .accountsStrict({
           owner,
-          pool: poolAddress(token.mint),
+          pool: hasPool ? poolAddress(token.mint) : null,
           order,
           tokenMint: token.mint,
           wsolMint: NATIVE_MINT,
@@ -702,6 +722,94 @@ export class MoonSwapClient {
           ...PROGRAMS,
         })
         .instruction(),
+    ];
+  }
+
+  // --- outside liquidity
+
+  private feeAccounts(config: ConfigState) {
+    return {
+      config: CONFIG,
+      stakePool: STAKE_POOL,
+      stakeRewards: STAKE_REWARDS,
+      treasury: config.params.treasury,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      systemProgram: SystemProgram.programId,
+    };
+  }
+
+  /**
+   * Accounts that transactions with outside liquidity have in common. An address lookup
+   * table with them leaves room for the route.
+   */
+  commonAccounts = (config: ConfigState): PublicKey[] => {
+    return [
+      ...Object.values(this.feeAccounts(config)),
+      ...(config.referencePool ? [config.referencePool] : []),
+      config.mswMint,
+      REWARD_VAULT,
+      TOKEN_2022_PROGRAM_ID,
+      NATIVE_MINT,
+    ];
+  };
+
+  /** A swap through 0x together with its trading fee, which is refunded in MSW. */
+  async externalSwap(
+    user: PublicKey,
+    route: TransactionInstruction[],
+    fee: bigint,
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    return [
+      ...computeBudget(EXTERNAL_COMPUTE_UNIT_LIMIT),
+      ...route,
+      // Afterwards, so that the proceeds of a sale can pay for it.
+      openAccount(user, msw),
+      await this.program.methods
+        .payFee(bn(fee))
+        .accountsStrict({
+          payer: user,
+          fees: this.feeAccounts(config),
+          refunds: this.refunds(config, ata(user, msw)),
+          token2022Program: TOKEN_2022_PROGRAM_ID,
+        })
+        .instruction(),
+    ];
+  }
+
+  /**
+   * Completes an order with a swap in the same transaction. Buys swap first and deliver the
+   * tokens; sells are paid out first and the received tokens are swapped afterwards.
+   */
+  async fillOrder(
+    keeper: PublicKey,
+    order: Order,
+    token: Token,
+    amountOut: bigint,
+    route: TransactionInstruction[],
+    config: ConfigState,
+    msw: Token,
+  ): Promise<TransactionInstruction[]> {
+    const { owner, isBuy } = order.state;
+    const fill = await this.program.methods
+      .fillOrder(bn(amountOut))
+      .accountsStrict({
+        keeper,
+        owner,
+        order: order.address,
+        tokenMint: token.mint,
+        ...escrows(order.address),
+        ownerToken: ata(owner, token),
+        keeperToken: ata(keeper, token),
+        fees: this.feeAccounts(config),
+        refunds: this.refunds(config, await this.existing(ata(owner, msw))),
+        token2022Program: TOKEN_2022_PROGRAM_ID,
+      })
+      .instruction();
+    return [
+      ...computeBudget(EXTERNAL_COMPUTE_UNIT_LIMIT),
+      ...(isBuy ? [...route, fill] : [openAccount(keeper, token), fill, ...route]),
     ];
   }
 
@@ -876,8 +984,8 @@ const keyed = <T>(accounts: { publicKey: PublicKey; account: T }[]): Keyed<T>[] 
 const ownedBy = (owner?: PublicKey) =>
   owner ? [{ memcmp: { offset: 8, bytes: owner.toBase58() } }] : [];
 
-const computeBudget = () => [
-  ComputeBudgetProgram.setComputeUnitLimit({ units: COMPUTE_UNIT_LIMIT }),
+const computeBudget = (units = COMPUTE_UNIT_LIMIT) => [
+  ComputeBudgetProgram.setComputeUnitLimit({ units }),
   ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIORITY_MICRO_LAMPORTS }),
 ];
 
@@ -906,6 +1014,7 @@ const ERRORS: Record<string, string> = {
   OpenInterestExceeded: "The margin limit of this market is reached.",
   PriceDeviation:
     "The price is moving fast right now. Try again in about a minute.",
+  StopNeedsPool: "Stop orders are not available for this market.",
   MarginDisabled: "Margin trading is not enabled for this market.",
   UnsupportedMintExtension:
     "This token uses Token-2022 extensions (such as transfer fees) that are not supported.",
@@ -923,6 +1032,10 @@ export function describeError(error: unknown): string {
   if (known) return ERRORS[known.name] ?? known.msg;
   if (/insufficient (lamports|funds)|no record of a prior credit/i.test(text))
     return "Your balance is too low.";
+  if (/too large|encoding overruns/i.test(text))
+    return "This route does not fit into one transaction. Try a different amount.";
+  if (text.startsWith('{"InstructionError'))
+    return "The blockchain would reject this transaction. Please try again in a moment.";
   if (/user rejected/i.test(text)) return "Request rejected in the wallet.";
   return text.split("\n")[0]!.slice(0, 200);
 }

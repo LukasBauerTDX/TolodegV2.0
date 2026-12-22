@@ -1,7 +1,13 @@
 import { NATIVE_MINT } from "@solana/spl-token";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { Transaction, type PublicKey, type TransactionInstruction } from "@solana/web3.js";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  PublicKey,
+  Transaction,
+  type AddressLookupTableAccount,
+  type TransactionInstruction,
+} from "@solana/web3.js";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchZeroExInfo, hasHistory, type ZeroExInfo } from "./api.ts";
 import {
   MoonSwapClient,
   REWARD_VAULT,
@@ -17,6 +23,13 @@ import {
   type StakePool,
   type Token,
 } from "./moonswap.ts";
+import { compile } from "./zeroex.ts";
+
+/** Something traded against SOL: in a pool of MoonSwap, through 0x, or both. */
+export interface Market {
+  token: Token;
+  pool?: Pool;
+}
 
 /** Everything on-chain that the page shows, plus lookups. */
 export interface Exchange {
@@ -32,12 +45,22 @@ export interface Exchange {
   stakePool: StakePool | null;
   /** Stake of the connected wallet. */
   stake: StakeAccount | null;
+  /** Vetted pools first, then what is offered through 0x, then all other pools. */
+  markets: Market[];
+  /** Everything the swap form offers. */
   tokens: Token[];
+  /** Looks up a token by its address and offers it from now on. */
+  addToken: (address: string) => Promise<Token>;
+  zeroEx: Pick<ZeroExInfo, "enabled" | "lookupTable">;
+  /** Whether it makes sense to ask 0x about a token. */
+  isOnZeroEx: (token: Token) => boolean;
   msw: Token;
   rewardVault: bigint;
   /** Changes with every full reload, not with live prices. */
   version: object;
   tokenOf: (pool: Pool) => Token;
+  /** By pool address or mint. */
+  tokenAt: (address: string) => Token | undefined;
   poolAt: (address: PublicKey) => Pool | undefined;
   lendPoolFor: (mint: PublicKey) => LendPool | undefined;
 }
@@ -54,7 +77,27 @@ export function useExchange(): ExchangeState {
   const { publicKey } = useWallet();
   const client = useMemo(() => new MoonSwapClient(connection), [connection]);
   const cache = useMemo(() => new Map([[NATIVE_MINT.toBase58(), SOL]]), [client]);
+  const info = useRef<ZeroExInfo>(null);
+  /** Mints offered through 0x: those of the server's list and those added by hand. */
+  const external = useRef(new Map<string, { spot: boolean }>());
   const [state, setState] = useState<ExchangeState>({ status: "loading" });
+
+  const loadZeroEx = useCallback(async () => {
+    if (info.current || !hasHistory) return;
+    try {
+      const loaded = await fetchZeroExInfo();
+      const listed = loaded.enabled ? loaded.tokens : [];
+      const tokens = await client.tokens(listed.map((t) => new PublicKey(t.mint)));
+      for (const token of tokens) {
+        const entry = listed.find((t) => t.mint === token.mint.toBase58())!;
+        cache.set(entry.mint, { ...token, symbol: entry.symbol, name: entry.name });
+        external.current.set(entry.mint, { spot: entry.spot !== false });
+      }
+      info.current = loaded;
+    } catch {
+      // Pools work without it; the next refresh tries again.
+    }
+  }, [client, cache]);
 
   const refresh = useCallback(async () => {
     try {
@@ -68,11 +111,15 @@ export function useExchange(): ExchangeState {
         client.stakePool(),
         publicKey ? client.stakeOf(publicKey) : null,
         client.tokenBalance(REWARD_VAULT),
+        loadZeroEx(),
       ]);
       if (!config) throw new Error("MoonSwap has not been launched on this network yet.");
-      const missing = [config.mswMint, ...allPools.map((p) => p.state.tokenMint)].filter(
-        (mint) => !cache.has(mint.toBase58()),
-      );
+      const mine = orders.filter((o) => publicKey && o.state.owner.equals(publicKey));
+      const missing = [
+        config.mswMint,
+        ...allPools.map((p) => p.state.tokenMint),
+        ...mine.map((o) => o.state.tokenMint),
+      ].filter((mint) => !cache.has(mint.toBase58()));
       for (const token of await client.tokens(missing)) cache.set(token.mint.toBase58(), token);
       const msw = cache.get(config.mswMint.toBase58());
       if (!msw) throw new Error("The MSW token was not found.");
@@ -82,6 +129,23 @@ export function useExchange(): ExchangeState {
       const pools = allPools
         .filter((p) => cache.has(p.state.tokenMint.toBase58()))
         .sort((a, b) => rank(b) - rank(a));
+      const tokenOf = (pool: Pool) => cache.get(pool.state.tokenMint.toBase58())!;
+      const isOnZeroEx = (token: Token) =>
+        token.mint.equals(NATIVE_MINT) || external.current.has(token.mint.toBase58());
+      const inPools = pools
+        .filter((p) => !p.state.reserveSol.isZero())
+        .map((pool): Market => ({ token: tokenOf(pool), pool }));
+      const isVetted = (m: Market) => m.pool!.state.refundsEnabled;
+      const vetted = inPools.filter(isVetted);
+      const markets = [
+        ...vetted,
+        ...[...external.current]
+          .filter(([mint, { spot }]) => spot && !vetted.some((m) => sameMint(m.token, mint)))
+          .map(([mint]): Market => ({ token: cache.get(mint)! })),
+        ...inPools.filter((m) => !isVetted(m) && !isOnZeroEx(m.token)),
+      ];
+      const tokens = new Map([SOL, ...markets.map((m) => m.token)].map((t) => [t.mint.toBase58(), t]));
+      for (const mint of external.current.keys()) tokens.set(mint, cache.get(mint)!);
       setState({
         status: "ready",
         exchange: {
@@ -90,15 +154,30 @@ export function useExchange(): ExchangeState {
           config,
           pools,
           lendPools,
-          orders: orders.filter((o) => pools.some((p) => p.address.equals(o.state.pool))),
+          orders: orders.filter((o) => cache.has(o.state.tokenMint.toBase58())),
           positions,
           stakePool,
           stake,
-          tokens: [SOL, ...pools.map((p) => cache.get(p.state.tokenMint.toBase58())!)],
+          markets,
+          tokens: [...tokens.values()],
+          addToken: async (address) => {
+            const [token] = await client.tokens([new PublicKey(address)]);
+            if (!token) throw new Error("There is no token with this address.");
+            const known = cache.get(address);
+            if (!known) cache.set(address, token);
+            if (!external.current.has(address)) external.current.set(address, { spot: false });
+            await refresh();
+            return known ?? token;
+          },
+          zeroEx: { enabled: false, lookupTable: null, ...info.current },
+          isOnZeroEx,
           msw,
           rewardVault,
           version: {},
-          tokenOf: (pool) => cache.get(pool.state.tokenMint.toBase58())!,
+          tokenOf,
+          tokenAt: (address) =>
+            cache.get(address) ??
+            cache.get(findPool(pools)(address)?.state.tokenMint.toBase58() ?? ""),
           poolAt: findPool(pools),
           lendPoolFor: (mint) => lendPools.find((l) => l.address.equals(lendPoolAddress(mint))),
         },
@@ -109,7 +188,7 @@ export function useExchange(): ExchangeState {
         old.status === "ready" ? old : { status: "error", message: describeError(error) },
       );
     }
-  }, [client, cache, publicKey]);
+  }, [client, cache, publicKey, loadZeroEx]);
 
   usePolling(refresh, REFRESH_MS);
   // Prices arrive live; everything else, and prices without a WebSocket, by polling.
@@ -121,9 +200,12 @@ export function useExchange(): ExchangeState {
           const pools = old.exchange.pools.map((p) =>
             p.address.equals(pool.address) ? pool : p,
           );
+          const markets = old.exchange.markets.map((m) =>
+            m.pool?.address.equals(pool.address) ? { ...m, pool } : m,
+          );
           return {
             status: "ready",
-            exchange: { ...old.exchange, pools, poolAt: findPool(pools) },
+            exchange: { ...old.exchange, pools, markets, poolAt: findPool(pools) },
           };
         }),
       ),
@@ -132,8 +214,9 @@ export function useExchange(): ExchangeState {
   return state;
 }
 
-const findPool = (pools: Pool[]) => (address: PublicKey) =>
-  pools.find((p) => p.address.equals(address));
+const sameMint = (token: Token, mint: string) => token.mint.toBase58() === mint;
+const findPool = (pools: Pool[]) => (address: PublicKey | string) =>
+  pools.find((p) => p.address.toBase58() === address.toString());
 
 /** Runs `task` now and then regularly while the page is visible. */
 export function usePolling(task: () => Promise<unknown>, ms: number) {
@@ -193,21 +276,30 @@ export type TxStatus =
   | { kind: "success"; signature: string }
   | { kind: "error"; message: string };
 
+export interface Versioned {
+  instructions: TransactionInstruction[];
+  lookupTables: AddressLookupTableAccount[];
+}
+
 export function useSend(refresh: () => Promise<void>) {
   const { connection } = useConnection();
   const { publicKey, signTransaction, sendTransaction } = useWallet();
   const [status, setStatus] = useState<TxStatus>({ kind: "idle" });
 
-  const send = async (build: (user: PublicKey) => Promise<TransactionInstruction[]>) => {
+  const send = async (build: (user: PublicKey) => Promise<TransactionInstruction[] | Versioned>) => {
     if (!publicKey) return false;
     setStatus({ kind: "pending" });
     try {
       const latest = await connection.getLatestBlockhash();
-      const tx = new Transaction({ feePayer: publicKey, ...latest }).add(
-        ...(await build(publicKey)),
-      );
+      const built = await build(publicKey);
+      const tx = Array.isArray(built)
+        ? new Transaction({ feePayer: publicKey, ...latest }).add(...built)
+        : compile(publicKey, latest.blockhash, built.instructions, built.lookupTables);
       // Simulate first: errors become readable before the wallet asks for a signature.
-      const simulation = await connection.simulateTransaction(tx);
+      const simulation =
+        tx instanceof Transaction
+          ? await connection.simulateTransaction(tx)
+          : await connection.simulateTransaction(tx);
       if (simulation.value.err) {
         throw Object.assign(new Error(JSON.stringify(simulation.value.err)), {
           logs: simulation.value.logs ?? [],

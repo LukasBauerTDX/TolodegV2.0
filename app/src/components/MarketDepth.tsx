@@ -1,61 +1,129 @@
 import { useCallback, useState } from "react";
 import { fetchTrades, hasHistory, type TradeRow } from "../lib/api.ts";
 import { clock, compact, formatPrice } from "../lib/format.ts";
-import { Q64, priceToNumber, spotPrice } from "../lib/math.ts";
-import { big, reservesOf, type Order, type Pool, type Token } from "../lib/moonswap.ts";
-import { useRemote } from "../lib/useMoonSwap.ts";
+import { priceToNumber, spotPrice } from "../lib/math.ts";
+import { big, limitPrice, reservesOf, type Order, type Pool, type Token } from "../lib/moonswap.ts";
+import { useRemote, type Market } from "../lib/useMoonSwap.ts";
 import { Choice } from "./ui.tsx";
 
 const LEVELS = 8;
 const STEPS = { "0.001": "0.1%", "0.005": "0.5%", "0.01": "1%" };
 
-/** Q64.64 price at which an order would be filled. */
-export const limitPrice = ({ state: o }: Order) => {
-  const [paid, wanted] = [big(o.amountIn), big(o.minAmountOut)];
-  const [sol, tokens] = o.isBuy ? [paid, wanted] : [wanted, paid];
-  return tokens > 0n ? (sol * Q64) / tokens : 0n;
-};
+interface Limit {
+  isBuy: boolean;
+  price: number;
+  tokens: number;
+}
+/** Open limit orders of everyone in this market. */
+const limitsOf = (orders: Order[], token: Token): Limit[] =>
+  orders
+    .filter((o) => o.state.tokenMint.equals(token.mint) && o.state.stopPrice.isZero())
+    .map((o) => ({
+      isBuy: o.state.isBuy,
+      price: priceToNumber(limitPrice(o), token.decimals),
+      tokens:
+        Number(big(o.state.isBuy ? o.state.minAmountOut : o.state.amountIn)) / 10 ** token.decimals,
+    }));
 
 export function MarketDepth(props: {
-  pool: Pool;
-  token: Token;
+  market: Market;
+  spot: number | null;
   orders: Order[];
   onPick: (price: number) => void;
 }) {
+  const { market, spot, orders, onPick } = props;
+  const { token, pool } = market;
   const [view, setView] = useState<"book" | "trades">("book");
+  const limits = limitsOf(orders, token);
   return (
     <section className="panel depth">
       <Choice
         label="View"
         className="tabs"
-        options={{ book: "Order book", trades: "Recent trades" }}
+        options={{ book: pool ? "Order book" : "Limit orders", trades: "Recent trades" }}
         value={view}
         onChange={setView}
       />
-      {view === "book" ? <Book {...props} /> : <Trades {...props} />}
+      {view === "trades" ? (
+        <Trades address={(pool?.address ?? token.mint).toBase58()} token={token} />
+      ) : pool ? (
+        <Book pool={pool} token={token} limits={limits} onPick={onPick} />
+      ) : (
+        <Limits token={token} spot={spot} limits={limits} onPick={onPick} />
+      )}
     </section>
+  );
+}
+
+const PriceCell = (props: { price: number; like: number; onPick: (price: number) => void }) => (
+  <td>
+    <button type="button" title="Use as limit price" onClick={() => props.onPick(props.price)}>
+      {formatPrice(props.price, props.like)}
+    </button>
+  </td>
+);
+const Mid = ({ price, span }: { price: number | null; span: number }) => (
+  <tbody>
+    <tr className="mid">
+      <td colSpan={span}>
+        <strong>{price ? formatPrice(price) : "–"}</strong> SOL
+      </td>
+    </tr>
+  </tbody>
+);
+
+/** Without a pool there is no depth to show, only what others are waiting for. */
+function Limits(props: {
+  token: Token;
+  spot: number | null;
+  limits: Limit[];
+  onPick: (price: number) => void;
+}) {
+  const { token, spot, limits, onPick } = props;
+  const side = (isBuy: boolean) =>
+    limits
+      .filter((l) => l.isBuy === isBuy)
+      .sort((a, b) => (isBuy ? b.price - a.price : a.price - b.price))
+      .slice(0, LEVELS);
+  const row = (l: Limit, i: number) => (
+    <tr key={i} className={l.isBuy ? "up" : "down"}>
+      <PriceCell price={l.price} like={spot ?? l.price} onPick={onPick} />
+      <td>{compact(l.tokens)}</td>
+      <td>{compact(l.tokens * l.price)}</td>
+    </tr>
+  );
+  return (
+    <>
+      <table className="book">
+        <thead>
+          <tr>
+            <th>Price (SOL)</th>
+            <th>{token.symbol}</th>
+            <th>SOL</th>
+          </tr>
+        </thead>
+        <tbody aria-label="Asks">{side(false).reverse().map(row)}</tbody>
+        <Mid price={spot} span={3} />
+        <tbody aria-label="Bids">{side(true).map(row)}</tbody>
+      </table>
+      {limits.length === 0 && <p className="empty">No open limit orders.</p>}
+      <p className="hint">
+        Market orders are routed through 0x, which combines the liquidity of Solana's exchanges.
+      </p>
+    </>
   );
 }
 
 function Book(props: {
   pool: Pool;
   token: Token;
-  orders: Order[];
+  limits: Limit[];
   onPick: (price: number) => void;
 }) {
-  const { pool, token, orders, onPick } = props;
+  const { pool, token, limits, onPick } = props;
   const [step, setStep] = useState<keyof typeof STEPS>("0.005");
   const spot = priceToNumber(spotPrice(reservesOf(pool)), token.decimals);
   const reserve = Number(reservesOf(pool).token) / 10 ** token.decimals;
-  const limits = orders
-    .filter((o) => o.state.pool.equals(pool.address) && o.state.stopPrice.isZero())
-    .map((o) => ({
-      isBuy: o.state.isBuy,
-      price: priceToNumber(limitPrice(o), token.decimals),
-      tokens:
-        Number(big(o.state.isBuy ? o.state.minAmountOut : o.state.amountIn)) /
-        10 ** token.decimals,
-    }));
 
   /** Tokens the pool trades until its price has moved by `share`. */
   const traded = (share: number) => Math.abs(reserve * (1 - 1 / Math.sqrt(1 + share)));
@@ -80,15 +148,7 @@ function Book(props: {
       className={tone}
       style={{ "--share": `${(l.total / widest) * 100}%` } as React.CSSProperties}
     >
-      <td>
-        <button
-          type="button"
-          title="Use as limit price"
-          onClick={() => onPick(l.price)}
-        >
-          {formatPrice(l.price, spot)}
-        </button>
-      </td>
+      <PriceCell price={l.price} like={spot} onPick={onPick} />
       <td>{compact(l.pool)}</td>
       <td>{l.orders ? compact(l.orders) : "–"}</td>
     </tr>
@@ -104,13 +164,7 @@ function Book(props: {
           </tr>
         </thead>
         <tbody aria-label="Asks">{asks.reverse().map((l) => row(l, "down"))}</tbody>
-        <tbody>
-          <tr className="mid">
-            <td colSpan={3}>
-              <strong>{formatPrice(spot)}</strong> SOL
-            </td>
-          </tr>
-        </tbody>
+        <Mid price={spot} span={3} />
         <tbody aria-label="Bids">{bids.map((l) => row(l, "up"))}</tbody>
       </table>
       <label className="book-foot">
@@ -130,8 +184,7 @@ function Book(props: {
   );
 }
 
-function Trades({ pool, token }: { pool: Pool; token: Token }) {
-  const address = pool.address.toBase58();
+function Trades({ address, token }: { address: string; token: Token }) {
   const load = useCallback(() => fetchTrades({ pool: address }), [address]);
   const { data, failed } = useRemote<TradeRow[]>(load, 3_000);
   if (!hasHistory || (failed && !data)) return <p className="empty">Not available.</p>;

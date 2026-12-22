@@ -1,15 +1,9 @@
 import { useWallet } from "@solana/wallet-adapter-react";
 import type { ReactNode } from "react";
-import { display } from "../lib/format.ts";
-import type { Quote } from "../lib/math.ts";
-import {
-  NETWORK_FEE_LAMPORTS,
-  SOL,
-  estimateRefund,
-  type Pool,
-  type Token,
-} from "../lib/moonswap.ts";
-import type { Exchange, TxStatus } from "../lib/useMoonSwap.ts";
+import { display, percent, significant } from "../lib/format.ts";
+import { SOL, type Token } from "../lib/moonswap.ts";
+import type { TxStatus } from "../lib/useMoonSwap.ts";
+import type { Route } from "../lib/useRoute.ts";
 import { useWalletPicker } from "./Wallet.tsx";
 
 /** Stays in the wallet for network fees and account deposits when "Max" is used on SOL. */
@@ -57,33 +51,6 @@ export function AmountField(props: {
   );
 }
 
-/** Anyone can create a token called "USDC", so the address is always visible. */
-export const tokenLabel = (token: Token) =>
-  token.symbol === "SOL" || token.symbol === token.name
-    ? token.symbol
-    : `${token.symbol} · ${token.mint.toBase58().slice(0, 4)}…`;
-
-export function TokenSelect(props: {
-  label: string;
-  tokens: Token[];
-  value: Token;
-  onChange: (mint: string) => void;
-}) {
-  return (
-    <select
-      aria-label={props.label}
-      value={props.value.mint.toBase58()}
-      onChange={(e) => props.onChange(e.target.value)}
-    >
-      {props.tokens.map((t) => (
-        <option key={t.mint.toBase58()} value={t.mint.toBase58()}>
-          {tokenLabel(t)}
-        </option>
-      ))}
-    </select>
-  );
-}
-
 /** Row of mutually exclusive options. */
 export function Choice<T extends string>(props: {
   label: string;
@@ -103,6 +70,19 @@ export function Choice<T extends string>(props: {
           onClick={() => props.onChange(key)}
         >
           {props.options[key]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Parts of the balance. */
+export function Shares({ disabled, onPick }: { disabled: boolean; onPick: (percent: bigint) => void }) {
+  return (
+    <div className="shares">
+      {[25n, 50n, 75n, 100n].map((p) => (
+        <button key={p} type="button" disabled={disabled} onClick={() => onPick(p)}>
+          {p === 100n ? "Max" : `${p}%`}
         </button>
       ))}
     </div>
@@ -168,17 +148,8 @@ export function Rows({ rows }: { rows: ([string, ReactNode] | [string, ReactNode
 }
 
 /** The fee is paid in SOL and comes back in MSW. */
-export function FeeRefund(props: {
-  exchange: Exchange;
-  /** Trades with the pool they happen in. */
-  trades: { quote: Quote; pool: Pool }[];
-}) {
-  const { pools, config, rewardVault, msw } = props.exchange;
-  const fee = props.trades.reduce((sum, t) => sum + t.quote.fee, 0n);
-  const refund = props.trades.reduce(
-    (sum, t) => sum + estimateRefund(t.quote.fee, t.pool, pools, config, rewardVault),
-    0n,
-  );
+export function FeeRefund(props: { fee: bigint; refund: bigint; msw: Token }) {
+  const { fee, refund, msw } = props;
   return (
     <div className="refund">
       <div>
@@ -193,4 +164,40 @@ export function FeeRefund(props: {
   );
 }
 
-export const NetworkFee = () => <>≈ {display(NETWORK_FEE_LAMPORTS, 9)} SOL</>;
+export const SLIPPAGE = { "10": "0.1%", "50": "0.5%", "100": "1%", "300": "3%" };
+export type Slippage = keyof typeof SLIPPAGE;
+
+/** Everything worth knowing about a route before accepting it. */
+export function RouteSummary(props: {
+  route: Route;
+  from: Token;
+  to: Token;
+  amount: bigint;
+  msw: Token;
+  /** The form already shows what arrives. */
+  hideOutput?: boolean;
+}) {
+  const { route, from, to, amount, msw } = props;
+  const rate = (Number(route.output) / Number(amount)) * 10 ** (from.decimals - to.decimals);
+  const rows: Parameters<typeof Rows>[0]["rows"] = [
+    ["At least", `${display(route.minimum, to.decimals)} ${to.symbol}`],
+    ["Rate after fee", `1 ${from.symbol} = ${significant(rate)} ${to.symbol}`],
+  ];
+  if (!props.hideOutput)
+    rows.unshift(["You receive", `${display(route.output, to.decimals)} ${to.symbol}`]);
+  if (route.impact !== null) {
+    const impact = percent(Math.abs(route.impact));
+    rows.push(route.impact > 0.03 ? ["Price impact", impact, "warn"] : ["Price impact", impact]);
+  }
+  rows.push(
+    ["Route", route.source === "0x" ? "0x aggregator" : "MoonSwap pool"],
+    ["Network fee", `≈ ${display(route.networkFee, 9)} SOL`],
+  );
+  return (
+    <>
+      <Rows rows={rows} />
+      <FeeRefund fee={route.fee} refund={route.refund} msw={msw} />
+      {route.feeOnTop && <p className="hint">The trading fee is taken from your SOL balance.</p>}
+    </>
+  );
+}

@@ -796,13 +796,24 @@ impl Env {
         token: &Pubkey,
         args: moonswap::instruction::PlaceOrder,
     ) -> TxResult {
+        self.place_order_in(owner, token, Some(pool_pda(token)), args)
+    }
+
+    /// `pool` is None for tokens that are not traded on MoonSwap.
+    pub fn place_order_in(
+        &mut self,
+        owner: &Keypair,
+        token: &Pubkey,
+        pool: Option<Pubkey>,
+        args: moonswap::instruction::PlaceOrder,
+    ) -> TxResult {
         let key = owner.pubkey();
         self.create_ata(&key, token);
         let order = order_pda(&key, args.id);
         let (escrow_token, escrow_sol) = escrows(&order);
         let accounts = moonswap::accounts::PlaceOrder {
             owner: key,
-            pool: pool_pda(token),
+            pool,
             order,
             token_mint: *token,
             wsol_mint: WSOL_MINT,
@@ -865,6 +876,71 @@ impl Env {
         };
         self.send(
             &[ix(accounts, moonswap::instruction::ExecuteOrder {})],
+            keeper,
+        )
+    }
+
+    // --- outside liquidity ---------------------------------------------------
+
+    pub fn fee_accounts(&self) -> moonswap::accounts::FeeAccounts {
+        moonswap::accounts::FeeAccounts {
+            config: config_pda(),
+            stake_pool: stake_pool(),
+            stake_rewards: pda(&[STAKE_REWARDS_SEED]),
+            treasury: self.config().params.treasury,
+            token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+    }
+
+    pub fn fund_treasury(&mut self) {
+        let treasury = self.treasury.pubkey();
+        self.svm.airdrop(&treasury, SOL).unwrap();
+    }
+
+    pub fn pay_fee(&mut self, payer: &Keypair, lamports: u64) -> TxResult {
+        let msw = self.msw;
+        self.create_ata(&payer.pubkey(), &msw);
+        let accounts = moonswap::accounts::PayFee {
+            payer: payer.pubkey(),
+            fees: self.fee_accounts(),
+            refunds: self.refunds(&payer.pubkey()),
+            token_2022_program: spl_token_2022::ID,
+        };
+        self.send(
+            &[ix(accounts, moonswap::instruction::PayFee { lamports })],
+            payer,
+        )
+    }
+
+    pub fn fill_order(
+        &mut self,
+        keeper: &Keypair,
+        owner: &Pubkey,
+        token: &Pubkey,
+        id: u64,
+        amount_out: u64,
+    ) -> TxResult {
+        let order = order_pda(owner, id);
+        let (escrow_token, escrow_sol) = escrows(&order);
+        let accounts = moonswap::accounts::FillOrder {
+            keeper: keeper.pubkey(),
+            owner: *owner,
+            order,
+            token_mint: *token,
+            escrow_token,
+            escrow_sol,
+            owner_token: self.ata(owner, token),
+            keeper_token: self.create_ata(&keeper.pubkey(), token),
+            fees: self.fee_accounts(),
+            refunds: self.refunds(owner),
+            token_2022_program: spl_token_2022::ID,
+        };
+        self.send(
+            &[ix(
+                accounts,
+                moonswap::instruction::FillOrder { amount_out },
+            )],
             keeper,
         )
     }

@@ -1170,6 +1170,250 @@
       "args": []
     },
     {
+      "name": "fill_order",
+      "discriminator": [
+        232,
+        122,
+        115,
+        25,
+        199,
+        143,
+        136,
+        162
+      ],
+      "accounts": [
+        {
+          "name": "keeper",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "owner",
+          "writable": true
+        },
+        {
+          "name": "order",
+          "writable": true
+        },
+        {
+          "name": "token_mint",
+          "relations": [
+            "order"
+          ]
+        },
+        {
+          "name": "escrow_token",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119,
+                  95,
+                  116,
+                  111,
+                  107,
+                  101,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow_sol",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119,
+                  95,
+                  115,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "order"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "keeper_token",
+          "writable": true
+        },
+        {
+          "name": "fees",
+          "accounts": [
+            {
+              "name": "config",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      99,
+                      111,
+                      110,
+                      102,
+                      105,
+                      103
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "stake_pool",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      107,
+                      101,
+                      95,
+                      112,
+                      111,
+                      111,
+                      108
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "stake_rewards",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      107,
+                      101,
+                      95,
+                      114,
+                      101,
+                      119,
+                      97,
+                      114,
+                      100,
+                      115
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "treasury",
+              "docs": [
+                "account and thereby stop all trades."
+              ],
+              "writable": true
+            },
+            {
+              "name": "token_program",
+              "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            },
+            {
+              "name": "system_program",
+              "address": "11111111111111111111111111111111"
+            }
+          ]
+        },
+        {
+          "name": "refunds",
+          "accounts": [
+            {
+              "name": "reference_pool",
+              "docs": [
+                "Read-only on purpose: it may be the very pool that is being traded."
+              ],
+              "optional": true
+            },
+            {
+              "name": "msw_mint"
+            },
+            {
+              "name": "reward_vault",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      114,
+                      101,
+                      119,
+                      97,
+                      114,
+                      100,
+                      95,
+                      118,
+                      97,
+                      117,
+                      108,
+                      116
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "trader_msw",
+              "docs": [
+                "Where the trader receives MSW. Omit it to trade without refund."
+              ],
+              "writable": true,
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "token_2022_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_out",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "initialize",
       "discriminator": [
         175,
@@ -1578,6 +1822,172 @@
       ]
     },
     {
+      "name": "pay_fee",
+      "discriminator": [
+        98,
+        25,
+        152,
+        0,
+        46,
+        9,
+        186,
+        61
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "fees",
+          "accounts": [
+            {
+              "name": "config",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      99,
+                      111,
+                      110,
+                      102,
+                      105,
+                      103
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "stake_pool",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      107,
+                      101,
+                      95,
+                      112,
+                      111,
+                      111,
+                      108
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "stake_rewards",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      107,
+                      101,
+                      95,
+                      114,
+                      101,
+                      119,
+                      97,
+                      114,
+                      100,
+                      115
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "treasury",
+              "docs": [
+                "account and thereby stop all trades."
+              ],
+              "writable": true
+            },
+            {
+              "name": "token_program",
+              "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            },
+            {
+              "name": "system_program",
+              "address": "11111111111111111111111111111111"
+            }
+          ]
+        },
+        {
+          "name": "refunds",
+          "accounts": [
+            {
+              "name": "reference_pool",
+              "docs": [
+                "Read-only on purpose: it may be the very pool that is being traded."
+              ],
+              "optional": true
+            },
+            {
+              "name": "msw_mint"
+            },
+            {
+              "name": "reward_vault",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      114,
+                      101,
+                      119,
+                      97,
+                      114,
+                      100,
+                      95,
+                      118,
+                      97,
+                      117,
+                      108,
+                      116
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "trader_msw",
+              "docs": [
+                "Where the trader receives MSW. Omit it to trade without refund."
+              ],
+              "writable": true,
+              "optional": true
+            }
+          ]
+        },
+        {
+          "name": "token_2022_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": [
+        {
+          "name": "lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "place_order",
       "discriminator": [
         51,
@@ -1596,7 +2006,11 @@
           "signer": true
         },
         {
-          "name": "pool"
+          "name": "pool",
+          "docs": [
+            "Omitted for tokens that are not traded here."
+          ],
+          "optional": true
         },
         {
           "name": "order",
@@ -2984,6 +3398,19 @@
   ],
   "events": [
     {
+      "name": "FeePaid",
+      "discriminator": [
+        159,
+        12,
+        52,
+        212,
+        249,
+        36,
+        24,
+        18
+      ]
+    },
+    {
       "name": "FeeRefunded",
       "discriminator": [
         174,
@@ -3114,6 +3541,11 @@
     },
     {
       "code": 6015,
+      "name": "StopNeedsPool",
+      "msg": "Stop orders need a pool that provides the price"
+    },
+    {
+      "code": 6016,
       "name": "TriggerNotReached",
       "msg": "Neither liquidation nor stop/take-profit price is reached"
     }
@@ -3262,6 +3694,36 @@
       }
     },
     {
+      "name": "FeePaid",
+      "docs": [
+        "Trading fee of a swap that used outside liquidity in the same transaction."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "fee",
+            "type": "u64"
+          },
+          {
+            "name": "fee_bps",
+            "docs": [
+              "Fee rate the app was supposed to charge, to tell the size of the trade."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "timestamp",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "FeeRefunded",
       "type": {
         "kind": "struct",
@@ -3388,8 +3850,17 @@
             "type": "pubkey"
           },
           {
-            "name": "pool",
+            "name": "token_mint",
             "type": "pubkey"
+          },
+          {
+            "name": "pool",
+            "docs": [
+              "None if the token has no pool here; then only `fill_order` can complete the order."
+            ],
+            "type": {
+              "option": "pubkey"
+            }
           },
           {
             "name": "id",
@@ -3785,7 +4256,8 @@
     {
       "name": "Trade",
       "docs": [
-        "Emitted for every trade against a pool; charts are built from these."
+        "Emitted for every trade against a pool; charts are built from these. Orders filled with",
+        "outside liquidity carry the token mint as `pool` and no reserves."
       ],
       "type": {
         "kind": "struct",

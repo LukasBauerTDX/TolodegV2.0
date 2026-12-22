@@ -1,6 +1,8 @@
 //! Limit and stop orders. The input rests in an escrow; anyone may execute the order once
 //! the pool offers the limit price and earns the prepaid tip for it. Orders are filled
 //! completely or not at all.
+//!
+//! Tokens without a pool can be ordered too; see `external` for how those are filled.
 
 use crate::{
     constants::*, errors::MoonSwapError, events::TradeKind, market::*, math::Amount, state::*,
@@ -18,8 +20,9 @@ use anchor_spl::{
 pub struct PlaceOrder<'info> {
     #[account(mut)]
     pub owner: Signer<'info>,
+    /// Omitted for tokens that are not traded here.
     #[account(has_one = token_mint)]
-    pub pool: Box<Account<'info, Pool>>,
+    pub pool: Option<Box<Account<'info, Pool>>>,
     #[account(
         init, payer = owner, space = 8 + Order::INIT_SPACE,
         seeds = [ORDER_SEED, owner.key().as_ref(), &id.to_le_bytes()], bump,
@@ -61,9 +64,15 @@ pub fn place_order(
         MoonSwapError::ZeroAmount
     );
     let accs = ctx.accounts;
+    if accs.pool.is_none() {
+        require!(stop_price == 0, MoonSwapError::StopNeedsPool);
+        require_keys_neq!(accs.token_mint.key(), WSOL_MINT, MoonSwapError::InvalidMint);
+        token::assert_supported_mint(&accs.token_mint.to_account_info())?;
+    }
     accs.order.set_inner(Order {
         owner: accs.owner.key(),
-        pool: accs.pool.key(),
+        token_mint: accs.token_mint.key(),
+        pool: accs.pool.as_ref().map(|pool| pool.key()),
         id,
         is_buy,
         amount_in,
@@ -129,20 +138,20 @@ pub fn cancel_order(ctx: Context<CancelOrder>) -> Result<()> {
     )
 }
 
-/// Tokens go to the owner, wrapped SOL and rent to the order account as lamports.
-fn release<'info>(
+/// Tokens go to `token_receiver`, wrapped SOL and rent to the order account as lamports.
+pub fn release<'info>(
     order: &Account<'info, Order>,
     escrow_token: &InterfaceAccount<'info, TokenAccount>,
     escrow_sol: &InterfaceAccount<'info, TokenAccount>,
     token_mint: &InterfaceAccount<'info, Mint>,
-    owner_token: &InterfaceAccount<'info, TokenAccount>,
+    token_receiver: &InterfaceAccount<'info, TokenAccount>,
 ) -> Result<()> {
     let (id, bump) = (order.id.to_le_bytes(), [order.bump]);
     let seeds: &[&[&[u8]]] = &[&[ORDER_SEED, order.owner.as_ref(), &id, &bump]];
     let authority = order.to_account_info();
     token::transfer(
         escrow_token,
-        owner_token,
+        token_receiver,
         token_mint,
         authority.clone(),
         // Everything, or a stray deposit could keep the escrow from closing.
@@ -163,7 +172,7 @@ pub struct ExecuteOrder<'info> {
     #[account(mut, seeds = [CONFIG_SEED], bump = config.bump)]
     pub config: Box<Account<'info, Config>>,
     pub market: MarketAccounts<'info>,
-    #[account(mut, constraint = order.pool == market.pool.key() @ MoonSwapError::InvalidMint,
+    #[account(mut, constraint = order.pool == Some(market.pool.key()) @ MoonSwapError::InvalidMint,
         close = owner)]
     pub order: Box<Account<'info, Order>>,
     #[account(mut, seeds = [ESCROW_TOKEN_SEED, order.key().as_ref()], bump)]

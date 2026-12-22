@@ -170,6 +170,7 @@ async function fillThroughZeroEx(orders: Order[], config: ConfigState, msw: Toke
         amount: String(state.isBuy ? amountIn - feeOf(amountIn, config) : amountIn),
         taker: wallet.publicKey.toBase58(),
         slippage: QUOTE_SLIPPAGE,
+        use: "fill",
       });
       // Deliver only what the route guarantees, so that a fill never costs the keeper.
       const guaranteed = BigInt(quote.minAmountOut);

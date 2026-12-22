@@ -101,7 +101,7 @@ VITE_RPC_URL=… VITE_API_URL=https://<your-api> npm run build    # result: app/
 Serve the API through a reverse proxy with HTTPS. App, API and keeper query the RPC server every
 few seconds. Public servers throttle that, so production needs an RPC provider of your own.
 
-**Liquidity from 0x** (mainnet only; the 0x API for Solana is an open beta and may change):
+**Liquidity from 0x** (mainnet only):
 
 1. Create an API key in the [0x dashboard](https://dashboard.0x.org) and pass it to `api` and
    `keeper` as `ZEROEX_API_KEY`. It must never get into the web app.
@@ -113,8 +113,10 @@ few seconds. Public servers throttle that, so production needs an RPC provider o
 4. Give the keeper enough SOL: it advances the amount of every limit order it fills through 0x and
    gets it back in the same transaction. The balance limits the size of the orders it can fill.
 
-The code has only been tested against the stand-in so far. Start with small amounts and your own
-key before you open it to others. Charts of these tokens come from GeckoTerminal's free API, about
+The requests follow the [0x documentation](https://docs.0x.org/solana/guides/get-started) as of
+December 2026, but have only run against the stand-in so far. Start with small amounts and your own
+key before you open it to others. The app asks for v0 transactions, because web3.js 1.x cannot build
+the newer v1 ones; 0x says that large trades can get worse prices that way. Charts of these tokens come from GeckoTerminal's free API, about
 30 requests a minute.
 
 Enable markets (`npm run admin` lists all commands):
@@ -170,7 +172,7 @@ including fees but without refunds.
   of the staked MSW gets part of it back on top of the refund. The daily limit caps the damage.
 - **Selling pressure.** Every refunded fee puts new MSW into circulation. In its own pools the
   protocol only takes in a sixth of the fee and cannot buy back all refunded MSW with it.
-- **Dependence on 0x.** If 0x is down, changes its beta API or blocks your key, only MoonSwap's own
+- **Dependence on 0x.** If 0x is down, changes its API or blocks your key, only MoonSwap's own
   pools remain. The app simulates every transaction before the wallet signs it, and the trader's
   minimum applies, but the instructions themselves come from 0x.
 - **Lenders carry losses.** If the price falls faster than positions can be liquidated, or

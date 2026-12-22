@@ -5,6 +5,7 @@
 import { NATIVE_MINT } from "@solana/spl-token";
 import { PublicKey } from "@solana/web3.js";
 import type { ZeroExQuote } from "../app/src/lib/api.ts";
+import { OWN_BYTES } from "../app/src/lib/zeroex.ts";
 import { HttpError } from "./http.ts";
 
 const API_KEY = process.env.ZEROEX_API_KEY ?? "";
@@ -23,6 +24,8 @@ export interface QuoteRequest {
   taker: string;
   /** Basis points. */
   slippage: string;
+  /** What the route becomes a part of. */
+  use: keyof typeof OWN_BYTES;
 }
 
 /** Addresses arrive as arrays of 32 numbers; text is accepted as well. */
@@ -46,10 +49,12 @@ export function requestBody(q: QuoteRequest) {
   if (!/^[1-9]\d{0,19}$/.test(q.amount) || BigInt(q.amount) > U64_MAX) throw invalid("amount");
   const slippage = Number(q.slippage);
   if (!Number.isInteger(slippage) || slippage < 0 || slippage > 5_000) throw invalid("slippage");
-  // `amount_in` is a u64. JSON.stringify would round big numbers, hence the raw text.
+  // The newer v1 transactions need a wallet and a Solana library that know them; web3.js 1.x
+  // does not. `amount_in` is a u64. JSON.stringify would round big numbers, hence the raw text.
   return (
     `{"token_in":"${token(q.sell)}","token_out":"${token(q.buy)}","amount_in":${q.amount},` +
-    `"taker":"${q.taker}","slippage_bps":${slippage}}`
+    `"taker":"${q.taker}","slippage_bps":${slippage},"transaction_version":"v0",` +
+    `"reserve_transaction_bytes":${OWN_BYTES[q.use]}}`
   );
 }
 
@@ -80,6 +85,14 @@ export function parseQuote(text: string): ZeroExQuote {
   };
 }
 
+const warned = new Set<string>();
+/** Pairs without a route are nothing special, so every kind of error is only logged once. */
+function warnOnce(status: number, text: string) {
+  const kind = `${status} ${/"code"\s*:\s*"([^"]*)"/.exec(text)?.[1] ?? ""}`;
+  if (warned.size < 100 && !warned.has(kind)) console.warn(`0x answered ${status}: ${text.slice(0, 300)}`);
+  warned.add(kind);
+}
+
 export async function quote(request: QuoteRequest): Promise<ZeroExQuote> {
   if (!isEnabled) throw new HttpError(503, "0x is not configured on this server.");
   const body = requestBody(request);
@@ -96,8 +109,7 @@ export async function quote(request: QuoteRequest): Promise<ZeroExQuote> {
   }
   const text = await response.text();
   if (!response.ok) {
-    if (response.status !== 404)
-      console.warn(`0x answered ${response.status}: ${text.slice(0, 300)}`);
+    warnOnce(response.status, text);
     if (response.status === 401 || response.status === 403)
       throw new HttpError(502, "0x rejected the API key of this server.");
     if (response.status === 429)

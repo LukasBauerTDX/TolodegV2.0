@@ -7,6 +7,7 @@ const { db } = await import("./db.ts");
 const { HttpError } = await import("./http.ts");
 const { externalTrades, results } = await import("./market.ts");
 const { parseQuote, requestBody } = await import("./zeroex.ts");
+const { OWN_BYTES } = await import("../app/src/lib/zeroex.ts");
 
 const address = () => Keypair.generate().publicKey.toBase58();
 const POOL = address();
@@ -97,14 +98,15 @@ test("token to token becomes a sale and a purchase of the same value", () => {
 // --- format of 0x
 
 test("requests to 0x keep big amounts exact and mark native SOL", () => {
-  const request = { sell: WSOL, buy: JUP, amount: "18446744073709551615", taker: trader, slippage: "50" };
+  const request = { sell: WSOL, buy: JUP, amount: "18446744073709551615", taker: trader, slippage: "50", use: "fill" as const };
   const body = requestBody(request);
   assert(body.includes('"amount_in":18446744073709551615,'));
-  const { token_in, token_out, taker, slippage_bps } = JSON.parse(body);
+  const { token_in, token_out, taker, slippage_bps, transaction_version, ...rest } = JSON.parse(body);
   assert.deepEqual(
-    [token_in, token_out, taker, slippage_bps],
-    ["So" + "1".repeat(41), JUP, trader, 50],
+    [token_in, token_out, taker, slippage_bps, transaction_version],
+    ["So" + "1".repeat(41), JUP, trader, 50, "v0"],
   );
+  assert.equal(rest.reserve_transaction_bytes, OWN_BYTES.fill);
   for (const change of [
     { amount: "0" },
     { amount: "1e9" },

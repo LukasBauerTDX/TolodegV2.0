@@ -65,6 +65,7 @@ async function handle(request: IncomingMessage): Promise<unknown> {
         amount: query("amount"),
         taker: query("taker"),
         slippage: query("slippage"),
+        use: "swap",
       });
     }
   }

@@ -10,6 +10,8 @@ import {
 import type { ZeroExQuote } from "./api.ts";
 
 export const MAX_TRANSACTION_BYTES = 1_232;
+/** What the instructions around a route need at most; 0x keeps its routes shorter by that. */
+export const OWN_BYTES = { swap: 260, fill: 491 };
 
 export function routeInstructions(
   quote: ZeroExQuote,

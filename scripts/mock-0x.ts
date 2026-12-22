@@ -81,8 +81,12 @@ const table = await createLookupTable(connection, admin, [
 
 const bytes = (key: PublicKey) => [...key.toBytes()];
 async function swapInstructions(body: string) {
-  const found = await route(JSON.parse(body));
-  if (!found) return { status: 404, body: { error: "no route" } };
+  const request = JSON.parse(body);
+  const fail = (error: string) => ({ status: 400, body: { code: "MOCK", error } });
+  if (request.transaction_version !== "v0" || !(request.reserve_transaction_bytes > 0))
+    return fail("not usable with web3.js 1.x");
+  const found = await route(request);
+  if (!found) return fail("no route");
   return {
     status: 200,
     body: {
@@ -100,7 +104,7 @@ async function swapInstructions(body: string) {
           })),
           data: [...ix.data],
         })),
-      address_lookup_tables: [bytes(table)],
+      address_lookup_tables: [table.toBase58()],
       zid: "mock",
     },
   };

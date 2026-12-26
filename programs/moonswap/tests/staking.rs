@@ -15,7 +15,7 @@ fn earn(env: &mut Env, token: &Pubkey, lamports: u64) {
 }
 fn collect(env: &mut Env, token: &Pubkey) {
     let treasury = env.treasury.pubkey();
-    env.collect_fees(token, &treasury).unwrap();
+    env.collect_fees(token, &treasury, u64::MAX).unwrap();
 }
 fn staker(env: &mut Env, msw: u64) -> Keypair {
     let user = env.trader(0);

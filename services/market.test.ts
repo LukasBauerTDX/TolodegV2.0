@@ -1,19 +1,19 @@
 import { Keypair, PublicKey } from "@solana/web3.js";
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
+import { FILL_BYTES } from "../app/src/lib/jupiter.ts";
 
 process.env.DB = ":memory:";
 const { db } = await import("./db.ts");
 const { HttpError } = await import("./http.ts");
-const { externalTrades, results } = await import("./market.ts");
-const { parseQuote, requestBody } = await import("./zeroex.ts");
-const { OWN_BYTES } = await import("../app/src/lib/zeroex.ts");
+const { paidFees, readSwap, results } = await import("./market.ts");
+const { buildParams, parseQuote } = await import("./jupiter.ts");
 
 const address = () => Keypair.generate().publicKey.toBase58();
 const POOL = address();
 const WSOL = "So11111111111111111111111111111111111111112";
 
-beforeEach(() => db.exec("DELETE FROM trades; DELETE FROM closed_positions;"));
+beforeEach(() => db.exec("DELETE FROM trades; DELETE FROM widget_fees;"));
 
 let tradeId = 0;
 function spot(owner: string, isBuy: boolean, tokens: number, sol: number, kind = "swap") {
@@ -23,10 +23,10 @@ function spot(owner: string, isBuy: boolean, tokens: number, sol: number, kind =
   ).run(`sig${++tradeId}`, POOL, owner, kind, isBuy ? 1 : 0, String(sol), String(tokens), tradeId);
 }
 
-test("spot results use the average price paid", () => {
+test("results use the average price paid", () => {
   const owner = address();
   spot(owner, true, 100, 1_000);
-  spot(owner, true, 100, 3_000, "external");
+  spot(owner, true, 100, 3_000, "widget");
   spot(owner, false, 50, 1_500, "limitOrder");
   const [r] = results(owner);
   assert.deepEqual([r!.cost, r!.proceeds], [1_000, 1_500]);
@@ -35,108 +35,172 @@ test("spot results use the average price paid", () => {
   assert.equal(results(owner).length, 1);
 });
 
-// --- trades through 0x, read from balances
-
-const trader = address();
-type Holding = [index: number, mint: string, amount: number, owner?: string];
-const balances = (list: Holding[]) =>
-  list.map(([accountIndex, mint, amount, owner = trader]) => ({
-    accountIndex,
-    mint,
-    owner,
-    uiTokenAmount: { amount: String(amount), decimals: 6, uiAmount: null },
-  }));
-const tx = (sol: [number[], number[]], before: Holding[], after: Holding[]) => ({
-  meta: {
-    err: null,
-    fee: 5_000,
-    preBalances: sol[0],
-    postBalances: sol[1],
-    preTokenBalances: balances(before),
-    postTokenBalances: balances(after),
-  },
+test("fees add up per trader", () => {
+  const [a, b] = [address(), address()];
+  const add = db.prepare("INSERT INTO widget_fees VALUES (?, ?, ?, 0)");
+  add.run("x", a, "9007199254740993");
+  add.run("y", a, "2");
+  add.run("z", b, "5");
+  assert.equal(paidFees(a), 9_007_199_254_740_995n);
+  assert.equal(paidFees(address()), 0n);
 });
-const [JUP, WIF, MSW] = [address(), address(), address()];
 
-test("a purchase through 0x counts neither network fee, deposits nor refund", () => {
-  const bought = tx(
+// --- swaps in Jupiter's widget, read from balances
+
+const [trader, maker, feeAccount, referral] = [address(), address(), address(), address()];
+const [JUP, WIF, USDC] = [address(), address(), address()];
+type Holding = [account: number, mint: string, amount: number, owner?: string];
+/**
+ * `signers` come first in the list of accounts, then the fee account and five more. `sol` are
+ * the lamports of these accounts before and after.
+ */
+function swap(signers: string[], sol: [number[], number[]], before: Holding[], after: Holding[]) {
+  const accounts = [...signers, feeAccount, ...Array.from({ length: 5 }, address)];
+  const keys = accounts.map((a) => new PublicKey(a));
+  const lamports = (list: number[]) => accounts.map((_, i) => list[i] ?? 0);
+  const balances = (list: Holding[]) =>
+    list.map(([accountIndex, mint, amount, owner = trader]) => ({
+      accountIndex,
+      mint,
+      owner,
+      uiTokenAmount: { amount: String(amount), decimals: 6, uiAmount: null },
+    }));
+  return {
+    meta: {
+      err: null,
+      fee: 5_000,
+      preBalances: lamports(sol[0]),
+      postBalances: lamports(sol[1]),
+      preTokenBalances: balances(before),
+      postTokenBalances: balances(after),
+    },
+    transaction: {
+      signatures: [],
+      message: {
+        header: { numRequiredSignatures: signers.length },
+        getAccountKeys: () => ({ keySegments: () => [keys] }),
+      },
+    },
+  } as unknown as Parameters<typeof readSwap>[0];
+}
+
+test("a purchase counts neither the network fee nor deposits", () => {
+  const bought = swap(
+    [trader],
     [
-      [10_000_000_000, 0, 0],
-      [8_995_915_000 - 5_000, 2_039_280, 2_044_720 + 1_000],
+      [10_000_000_000, 2_039_280],
+      [9_000_000_000 - 5_000 - 2_039_280, 7_039_280, 2_039_280],
     ],
-    [[5, JUP, 900, address()]],
-    [[1, JUP, 500], [2, MSW, 77], [5, JUP, 400, address()]],
+    [[1, WSOL, 0, referral], [5, JUP, 900, address()]],
+    [[1, WSOL, 5_000_000, referral], [2, JUP, 500], [5, JUP, 400, address()]],
   );
-  const [t, ...others] = externalTrades(bought, trader, 0n, 77n);
-  assert.equal(others.length, 0);
-  assert.deepEqual(t, { mint: JUP, isBuy: true, sol: 1_000_000_000n, tokens: 500n });
+  assert.deepEqual(readSwap(bought, feeAccount), {
+    trader,
+    feeMint: WSOL,
+    fee: 5_000_000n,
+    trades: [{ mint: JUP, isBuy: true, sol: 1_000_000_000n, tokens: 500n }],
+  });
 });
 
-test("a sale through 0x, also when it pays wrapped SOL", () => {
+test("a sale counts SOL and wrapped SOL", () => {
   const sold = (sol: number, wrapped: number) =>
-    externalTrades(
-      tx([[1_000_000, 1], [995_000 + sol, 1]], [[1, JUP, 500], [2, WSOL, 0]], [[1, JUP, 100], [2, WSOL, wrapped]]),
-      trader,
-      0n,
-      0n,
-    );
+    readSwap(
+      swap(
+        [trader],
+        [[1_000_000], [995_000 + sol]],
+        [[1, WSOL, 0, referral], [2, JUP, 500], [3, WSOL, 0]],
+        [[1, WSOL, 35, referral], [2, JUP, 100], [3, WSOL, wrapped]],
+      ),
+      feeAccount,
+    )!.trades;
   const expected = [{ mint: JUP, isBuy: false, sol: 7_000n, tokens: 400n }];
   assert.deepEqual(sold(7_000, 0), expected);
   assert.deepEqual(sold(0, 7_000), expected);
 });
 
-test("token to token becomes a sale and a purchase of the same value", () => {
-  const swapped = tx([[1_000_000, 1, 1], [900_000, 1, 1]], [[1, JUP, 500], [2, WIF, 0]], [[1, JUP, 0], [2, WIF, 30]]);
-  assert.deepEqual(externalTrades(swapped, trader, 12_345n, 0n), [
-    { mint: JUP, isBuy: false, sol: 12_345n, tokens: 500n },
-    { mint: WIF, isBuy: true, sol: 12_345n, tokens: 30n },
-  ]);
-  const onlyFee = tx([[1_000_000], [900_000]], [], []);
-  assert.deepEqual(externalTrades(onlyFee, trader, 1n, 0n), []);
+test("a market maker who signs and pays the network fee is not the trader", () => {
+  const swapped = swap(
+    [maker, trader],
+    [[9_000_000, 1_000_000], [8_995_000, 1_000_000]],
+    [[2, USDC, 10, referral], [3, USDC, 1_000], [4, WIF, 0], [5, WIF, 90, maker], [6, USDC, 0, maker]],
+    [[2, USDC, 15, referral], [3, USDC, 0], [4, WIF, 30], [5, WIF, 60, maker], [6, USDC, 995, maker]],
+  );
+  // What a swap without SOL was worth follows from its fee.
+  assert.deepEqual(readSwap(swapped, feeAccount), {
+    trader,
+    feeMint: USDC,
+    fee: 5n,
+    trades: [
+      { mint: USDC, isBuy: false, sol: null, tokens: 1_000n },
+      { mint: WIF, isBuy: true, sol: null, tokens: 30n },
+    ],
+  });
 });
 
-// --- format of 0x
+test("withdrawals and transfers into the fee account are no swaps", () => {
+  const holdings = (n: number): Holding[] => [[1, WSOL, n, referral]];
+  const claim = swap([trader], [[1_000_000], [995_000]], holdings(50), holdings(0));
+  assert.equal(readSwap(claim, feeAccount), null);
+  const gift = swap([trader], [[1_000_000], [900_000]], holdings(0), holdings(95_000));
+  assert.equal(readSwap(gift, feeAccount), null);
+});
 
-test("requests to 0x keep big amounts exact and mark native SOL", () => {
-  const request = { sell: WSOL, buy: JUP, amount: "18446744073709551615", taker: trader, slippage: "50", use: "fill" as const };
-  const body = requestBody(request);
-  assert(body.includes('"amount_in":18446744073709551615,'));
-  const { token_in, token_out, taker, slippage_bps, transaction_version, ...rest } = JSON.parse(body);
-  assert.deepEqual(
-    [token_in, token_out, taker, slippage_bps, transaction_version],
-    ["So" + "1".repeat(41), JUP, trader, 50, "v0"],
-  );
-  assert.equal(rest.reserve_transaction_bytes, OWN_BYTES.fill);
+// --- format of Jupiter
+
+test("requests to Jupiter leave room for the order and are checked", () => {
+  const request = {
+    sell: WSOL,
+    buy: JUP,
+    amount: "18446744073709551615",
+    taker: trader,
+    slippage: "50",
+  };
+  assert.deepEqual(buildParams(request), {
+    inputMint: WSOL,
+    outputMint: JUP,
+    amount: "18446744073709551615",
+    taker: trader,
+    slippageBps: "50",
+    maxBytes: String(1_232 - FILL_BYTES),
+  });
+  assert.equal(buildParams({ ...request, receiver: maker }).nativeDestinationAccount, maker);
   for (const change of [
     { amount: "0" },
     { amount: "1e9" },
     { amount: "18446744073709551616" },
     { buy: WSOL },
-    { taker: '","x":"' },
+    { taker: "x&y=1" },
+    { receiver: "x" },
     { slippage: "9999" },
   ])
-    assert.throws(() => requestBody({ ...request, ...change }), HttpError);
+    assert.throws(() => buildParams({ ...request, ...change }), HttpError);
 });
 
-test("answers of 0x are normalized", () => {
-  const program = new PublicKey(JUP);
-  const quote = parseQuote(
-    `{"amount_out": 9007199254740993, "min_amount_out": 9007199254740992, "instructions": [{
-      "program_id": [${program.toBytes()}], "data": [1, 2, 255],
-      "accounts": [{"pubkey": [${new PublicKey(trader).toBytes()}], "is_signer": true, "is_writable": false}]
-    }], "address_lookup_tables": ["${WIF}"]}`,
-  );
-  assert.deepEqual(quote, {
-    amountOut: "9007199254740993",
-    minAmountOut: "9007199254740992",
-    instructions: [
-      {
-        programId: JUP,
-        accounts: [{ pubkey: trader, isSigner: true, isWritable: false }],
-        data: "AQL/",
-      },
-    ],
-    lookupTables: [WIF],
+test("answers of Jupiter are normalized", () => {
+  const ix = (data: string) => ({
+    programId: JUP,
+    accounts: [{ pubkey: trader, isSigner: true, isWritable: false }],
+    data,
   });
-  assert.throws(() => parseQuote('{"error": "x"}'));
+  const price = Buffer.alloc(9);
+  price[0] = 3;
+  price.writeBigUInt64LE(77n, 1);
+  const answer = {
+    outAmount: "9007199254740993",
+    otherAmountThreshold: "9007199254740992",
+    computeBudgetInstructions: [ix(price.toString("base64"))],
+    setupInstructions: [ix("AQ==")],
+    swapInstruction: ix("Ag=="),
+    cleanupInstruction: ix("Aw=="),
+    otherInstructions: [ix("BA==")],
+    addressesByLookupTableAddress: { [WIF]: [JUP] },
+  };
+  const quote = parseQuote(answer);
+  assert.deepEqual(quote.instructions.map((i) => i.data), ["AQ==", "Ag==", "Aw==", "BA=="]);
+  assert.deepEqual(quote.instructions[0], ix("AQ=="));
+  assert.deepEqual(
+    [quote.amountOut, quote.minAmountOut, quote.unitPrice, quote.lookupTables],
+    ["9007199254740993", "9007199254740992", "77", [WIF]],
+  );
+  assert.throws(() => parseQuote({ error: "x" }));
 });

@@ -10,7 +10,7 @@ export type Moonswap = {
     "name": "moonswap",
     "version": "0.1.0",
     "spec": "0.1.0",
-    "description": "MoonSwap: constant-product AMM for Solana with margin trading and fee refunds in MSW"
+    "description": "MoonSwap: limit orders, MSW pool, staking and fee refunds in MSW"
   },
   "instructions": [
     {
@@ -264,29 +264,29 @@ export type Moonswap = {
       "args": []
     },
     {
-      "name": "closePosition",
+      "name": "claimRefund",
       "discriminator": [
-        123,
-        134,
-        81,
-        0,
-        49,
-        68,
-        98,
-        98
+        15,
+        16,
+        30,
+        161,
+        255,
+        228,
+        97,
+        60
       ],
       "accounts": [
         {
-          "name": "authority",
+          "name": "trader",
           "docs": [
-            "The owner, or anyone once the position is liquidatable or a trigger is reached."
+            "Pays for the transaction, so claims cost the operator nothing."
           ],
           "writable": true,
           "signer": true
         },
         {
-          "name": "owner",
-          "writable": true
+          "name": "operator",
+          "signer": true
         },
         {
           "name": "config",
@@ -308,108 +308,27 @@ export type Moonswap = {
           }
         },
         {
-          "name": "market",
-          "accounts": [
-            {
-              "name": "pool",
-              "writable": true
-            },
-            {
-              "name": "tokenMint",
-              "relations": [
-                "pool"
-              ]
-            },
-            {
-              "name": "wsolMint",
-              "address": "So11111111111111111111111111111111111111112"
-            },
-            {
-              "name": "vaultToken",
-              "writable": true,
-              "relations": [
-                "pool"
-              ]
-            },
-            {
-              "name": "vaultSol",
-              "writable": true,
-              "relations": [
-                "pool"
-              ]
-            }
-          ]
-        },
-        {
-          "name": "position",
-          "writable": true
-        },
-        {
-          "name": "escrowToken",
+          "name": "refundAccount",
           "writable": true,
           "pda": {
             "seeds": [
               {
                 "kind": "const",
                 "value": [
-                  101,
-                  115,
-                  99,
                   114,
-                  111,
-                  119,
-                  95,
-                  116,
-                  111,
-                  107,
                   101,
-                  110
+                  102,
+                  117,
+                  110,
+                  100
                 ]
               },
               {
                 "kind": "account",
-                "path": "position"
+                "path": "trader"
               }
             ]
           }
-        },
-        {
-          "name": "escrowSol",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  101,
-                  115,
-                  99,
-                  114,
-                  111,
-                  119,
-                  95,
-                  115,
-                  111,
-                  108
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "position"
-              }
-            ]
-          }
-        },
-        {
-          "name": "lendPool",
-          "writable": true
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "relations": [
-            "lendPool"
-          ]
         },
         {
           "name": "refunds",
@@ -460,17 +379,17 @@ export type Moonswap = {
           ]
         },
         {
-          "name": "tokenProgram",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
           "name": "token2022Program",
           "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
         {
-          "name": "minPayout",
+          "name": "totalFee",
           "type": "u64"
         }
       ]
@@ -489,22 +408,13 @@ export type Moonswap = {
       ],
       "accounts": [
         {
-          "name": "config",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  99,
-                  111,
-                  110,
-                  102,
-                  105,
-                  103
-                ]
-              }
-            ]
-          }
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "payerSol",
+          "writable": true
         },
         {
           "name": "market",
@@ -540,174 +450,104 @@ export type Moonswap = {
           ]
         },
         {
-          "name": "treasurySol",
-          "writable": true
-        },
-        {
-          "name": "stakePool",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  97,
-                  107,
-                  101,
-                  95,
-                  112,
-                  111,
-                  111,
-                  108
+          "name": "fees",
+          "accounts": [
+            {
+              "name": "config",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      99,
+                      111,
+                      110,
+                      102,
+                      105,
+                      103
+                    ]
+                  }
                 ]
               }
-            ]
-          }
-        },
-        {
-          "name": "stakeRewards",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  97,
-                  107,
-                  101,
-                  95,
-                  114,
-                  101,
-                  119,
-                  97,
-                  114,
-                  100,
-                  115
+            },
+            {
+              "name": "stakePool",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      107,
+                      101,
+                      95,
+                      112,
+                      111,
+                      111,
+                      108
+                    ]
+                  }
                 ]
               }
-            ]
-          }
+            },
+            {
+              "name": "stakeRewards",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      115,
+                      116,
+                      97,
+                      107,
+                      101,
+                      95,
+                      114,
+                      101,
+                      119,
+                      97,
+                      114,
+                      100,
+                      115
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "treasury",
+              "docs": [
+                "account and thereby stop all trades."
+              ],
+              "writable": true
+            },
+            {
+              "name": "tokenProgram",
+              "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            },
+            {
+              "name": "systemProgram",
+              "address": "11111111111111111111111111111111"
+            }
+          ]
         },
         {
           "name": "tokenProgram",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         }
       ],
-      "args": []
-    },
-    {
-      "name": "createLendPool",
-      "discriminator": [
-        199,
-        141,
-        129,
-        227,
-        207,
-        245,
-        66,
-        248
-      ],
-      "accounts": [
+      "args": [
         {
-          "name": "payer",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "lendPool",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  108,
-                  101,
-                  110,
-                  100
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "mint"
-              }
-            ]
-          }
-        },
-        {
-          "name": "mint"
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  108,
-                  101,
-                  110,
-                  100,
-                  95,
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "lendPool"
-              }
-            ]
-          }
-        },
-        {
-          "name": "shareMint",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  104,
-                  97,
-                  114,
-                  101,
-                  95,
-                  109,
-                  105,
-                  110,
-                  116
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "lendPool"
-              }
-            ]
-          }
-        },
-        {
-          "name": "mintTokenProgram"
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
+          "name": "maxAmount",
+          "type": "u64"
         }
-      ],
-      "args": []
+      ]
     },
     {
       "name": "createPool",
@@ -1511,489 +1351,6 @@ export type Moonswap = {
       ]
     },
     {
-      "name": "lend",
-      "discriminator": [
-        89,
-        34,
-        75,
-        168,
-        122,
-        47,
-        185,
-        45
-      ],
-      "accounts": [
-        {
-          "name": "user",
-          "signer": true
-        },
-        {
-          "name": "lendPool",
-          "writable": true
-        },
-        {
-          "name": "mint",
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "shareMint",
-          "writable": true,
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "userToken",
-          "writable": true
-        },
-        {
-          "name": "userShares",
-          "writable": true
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "token2022Program",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        }
-      ],
-      "args": [
-        {
-          "name": "amount",
-          "type": "u64"
-        }
-      ]
-    },
-    {
-      "name": "openPosition",
-      "discriminator": [
-        135,
-        128,
-        47,
-        77,
-        15,
-        152,
-        240,
-        49
-      ],
-      "accounts": [
-        {
-          "name": "owner",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "config",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  99,
-                  111,
-                  110,
-                  102,
-                  105,
-                  103
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "market",
-          "accounts": [
-            {
-              "name": "pool",
-              "writable": true
-            },
-            {
-              "name": "tokenMint",
-              "relations": [
-                "pool"
-              ]
-            },
-            {
-              "name": "wsolMint",
-              "address": "So11111111111111111111111111111111111111112"
-            },
-            {
-              "name": "vaultToken",
-              "writable": true,
-              "relations": [
-                "pool"
-              ]
-            },
-            {
-              "name": "vaultSol",
-              "writable": true,
-              "relations": [
-                "pool"
-              ]
-            }
-          ]
-        },
-        {
-          "name": "tokenMint"
-        },
-        {
-          "name": "wsolMint",
-          "address": "So11111111111111111111111111111111111111112"
-        },
-        {
-          "name": "position",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  112,
-                  111,
-                  115,
-                  105,
-                  116,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "owner"
-              },
-              {
-                "kind": "arg",
-                "path": "params.id"
-              }
-            ]
-          }
-        },
-        {
-          "name": "ownerSol",
-          "writable": true
-        },
-        {
-          "name": "escrowToken",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  101,
-                  115,
-                  99,
-                  114,
-                  111,
-                  119,
-                  95,
-                  116,
-                  111,
-                  107,
-                  101,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "position"
-              }
-            ]
-          }
-        },
-        {
-          "name": "escrowSol",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  101,
-                  115,
-                  99,
-                  114,
-                  111,
-                  119,
-                  95,
-                  115,
-                  111,
-                  108
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "position"
-              }
-            ]
-          }
-        },
-        {
-          "name": "lendPool",
-          "writable": true
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "refunds",
-          "accounts": [
-            {
-              "name": "referencePool",
-              "docs": [
-                "Read-only on purpose: it may be the very pool that is being traded."
-              ],
-              "optional": true
-            },
-            {
-              "name": "mswMint"
-            },
-            {
-              "name": "rewardVault",
-              "writable": true,
-              "pda": {
-                "seeds": [
-                  {
-                    "kind": "const",
-                    "value": [
-                      114,
-                      101,
-                      119,
-                      97,
-                      114,
-                      100,
-                      95,
-                      118,
-                      97,
-                      117,
-                      108,
-                      116
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "name": "traderMsw",
-              "docs": [
-                "Where the trader receives MSW. Omit it to trade without refund."
-              ],
-              "writable": true,
-              "optional": true
-            }
-          ]
-        },
-        {
-          "name": "mintTokenProgram"
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "token2022Program",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        },
-        {
-          "name": "systemProgram",
-          "address": "11111111111111111111111111111111"
-        }
-      ],
-      "args": [
-        {
-          "name": "params",
-          "type": {
-            "defined": {
-              "name": "openParams"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "name": "payFee",
-      "discriminator": [
-        98,
-        25,
-        152,
-        0,
-        46,
-        9,
-        186,
-        61
-      ],
-      "accounts": [
-        {
-          "name": "payer",
-          "writable": true,
-          "signer": true
-        },
-        {
-          "name": "fees",
-          "accounts": [
-            {
-              "name": "config",
-              "writable": true,
-              "pda": {
-                "seeds": [
-                  {
-                    "kind": "const",
-                    "value": [
-                      99,
-                      111,
-                      110,
-                      102,
-                      105,
-                      103
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "name": "stakePool",
-              "writable": true,
-              "pda": {
-                "seeds": [
-                  {
-                    "kind": "const",
-                    "value": [
-                      115,
-                      116,
-                      97,
-                      107,
-                      101,
-                      95,
-                      112,
-                      111,
-                      111,
-                      108
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "name": "stakeRewards",
-              "writable": true,
-              "pda": {
-                "seeds": [
-                  {
-                    "kind": "const",
-                    "value": [
-                      115,
-                      116,
-                      97,
-                      107,
-                      101,
-                      95,
-                      114,
-                      101,
-                      119,
-                      97,
-                      114,
-                      100,
-                      115
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "name": "treasury",
-              "docs": [
-                "account and thereby stop all trades."
-              ],
-              "writable": true
-            },
-            {
-              "name": "tokenProgram",
-              "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-            },
-            {
-              "name": "systemProgram",
-              "address": "11111111111111111111111111111111"
-            }
-          ]
-        },
-        {
-          "name": "refunds",
-          "accounts": [
-            {
-              "name": "referencePool",
-              "docs": [
-                "Read-only on purpose: it may be the very pool that is being traded."
-              ],
-              "optional": true
-            },
-            {
-              "name": "mswMint"
-            },
-            {
-              "name": "rewardVault",
-              "writable": true,
-              "pda": {
-                "seeds": [
-                  {
-                    "kind": "const",
-                    "value": [
-                      114,
-                      101,
-                      119,
-                      97,
-                      114,
-                      100,
-                      95,
-                      118,
-                      97,
-                      117,
-                      108,
-                      116
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "name": "traderMsw",
-              "docs": [
-                "Where the trader receives MSW. Omit it to trade without refund."
-              ],
-              "writable": true,
-              "optional": true
-            }
-          ]
-        },
-        {
-          "name": "token2022Program",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        }
-      ],
-      "args": [
-        {
-          "name": "lamports",
-          "type": "u64"
-        }
-      ]
-    },
-    {
       "name": "placeOrder",
       "discriminator": [
         51,
@@ -2357,10 +1714,6 @@ export type Moonswap = {
         {
           "name": "refunds",
           "type": "bool"
-        },
-        {
-          "name": "margin",
-          "type": "bool"
         }
       ]
     },
@@ -2409,42 +1762,6 @@ export type Moonswap = {
         }
       ],
       "args": []
-    },
-    {
-      "name": "setTriggers",
-      "discriminator": [
-        28,
-        175,
-        115,
-        134,
-        112,
-        29,
-        71,
-        250
-      ],
-      "accounts": [
-        {
-          "name": "owner",
-          "signer": true,
-          "relations": [
-            "position"
-          ]
-        },
-        {
-          "name": "position",
-          "writable": true
-        }
-      ],
-      "args": [
-        {
-          "name": "takeProfit",
-          "type": "u128"
-        },
-        {
-          "name": "stopLoss",
-          "type": "u128"
-        }
-      ]
     },
     {
       "name": "stake",
@@ -2875,175 +2192,6 @@ export type Moonswap = {
       ]
     },
     {
-      "name": "swapTwoHop",
-      "discriminator": [
-        105,
-        65,
-        89,
-        156,
-        182,
-        181,
-        129,
-        71
-      ],
-      "accounts": [
-        {
-          "name": "user",
-          "signer": true
-        },
-        {
-          "name": "config",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  99,
-                  111,
-                  110,
-                  102,
-                  105,
-                  103
-                ]
-              }
-            ]
-          }
-        },
-        {
-          "name": "market",
-          "accounts": [
-            {
-              "name": "pool",
-              "writable": true
-            },
-            {
-              "name": "tokenMint",
-              "relations": [
-                "pool"
-              ]
-            },
-            {
-              "name": "wsolMint",
-              "address": "So11111111111111111111111111111111111111112"
-            },
-            {
-              "name": "vaultToken",
-              "writable": true,
-              "relations": [
-                "pool"
-              ]
-            },
-            {
-              "name": "vaultSol",
-              "writable": true,
-              "relations": [
-                "pool"
-              ]
-            }
-          ]
-        },
-        {
-          "name": "poolOut",
-          "writable": true
-        },
-        {
-          "name": "tokenMint",
-          "relations": [
-            "poolOut"
-          ]
-        },
-        {
-          "name": "vaultToken",
-          "writable": true,
-          "relations": [
-            "poolOut"
-          ]
-        },
-        {
-          "name": "vaultSol",
-          "writable": true,
-          "relations": [
-            "poolOut"
-          ]
-        },
-        {
-          "name": "userIn",
-          "writable": true
-        },
-        {
-          "name": "userOut",
-          "writable": true
-        },
-        {
-          "name": "refunds",
-          "accounts": [
-            {
-              "name": "referencePool",
-              "docs": [
-                "Read-only on purpose: it may be the very pool that is being traded."
-              ],
-              "optional": true
-            },
-            {
-              "name": "mswMint"
-            },
-            {
-              "name": "rewardVault",
-              "writable": true,
-              "pda": {
-                "seeds": [
-                  {
-                    "kind": "const",
-                    "value": [
-                      114,
-                      101,
-                      119,
-                      97,
-                      114,
-                      100,
-                      95,
-                      118,
-                      97,
-                      117,
-                      108,
-                      116
-                    ]
-                  }
-                ]
-              }
-            },
-            {
-              "name": "traderMsw",
-              "docs": [
-                "Where the trader receives MSW. Omit it to trade without refund."
-              ],
-              "writable": true,
-              "optional": true
-            }
-          ]
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "token2022Program",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        }
-      ],
-      "args": [
-        {
-          "name": "amountIn",
-          "type": "u64"
-        },
-        {
-          "name": "minAmountOut",
-          "type": "u64"
-        }
-      ]
-    },
-    {
       "name": "unstake",
       "discriminator": [
         90,
@@ -3242,71 +2390,6 @@ export type Moonswap = {
           }
         }
       ]
-    },
-    {
-      "name": "withdraw",
-      "discriminator": [
-        183,
-        18,
-        70,
-        156,
-        148,
-        109,
-        161,
-        34
-      ],
-      "accounts": [
-        {
-          "name": "user",
-          "signer": true
-        },
-        {
-          "name": "lendPool",
-          "writable": true
-        },
-        {
-          "name": "mint",
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "vault",
-          "writable": true,
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "shareMint",
-          "writable": true,
-          "relations": [
-            "lendPool"
-          ]
-        },
-        {
-          "name": "userToken",
-          "writable": true
-        },
-        {
-          "name": "userShares",
-          "writable": true
-        },
-        {
-          "name": "tokenProgram",
-          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
-        },
-        {
-          "name": "token2022Program",
-          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
-        }
-      ],
-      "args": [
-        {
-          "name": "shares",
-          "type": "u64"
-        }
-      ]
     }
   ],
   "accounts": [
@@ -3321,19 +2404,6 @@ export type Moonswap = {
         250,
         204,
         130
-      ]
-    },
-    {
-      "name": "lendPool",
-      "discriminator": [
-        35,
-        125,
-        63,
-        117,
-        53,
-        74,
-        205,
-        159
       ]
     },
     {
@@ -3363,16 +2433,16 @@ export type Moonswap = {
       ]
     },
     {
-      "name": "position",
+      "name": "refundAccount",
       "discriminator": [
-        170,
-        188,
-        143,
-        228,
-        122,
-        64,
-        247,
-        208
+        33,
+        196,
+        176,
+        53,
+        44,
+        213,
+        37,
+        99
       ]
     },
     {
@@ -3404,19 +2474,6 @@ export type Moonswap = {
   ],
   "events": [
     {
-      "name": "feePaid",
-      "discriminator": [
-        159,
-        12,
-        52,
-        212,
-        249,
-        36,
-        24,
-        18
-      ]
-    },
-    {
       "name": "feeRefunded",
       "discriminator": [
         174,
@@ -3440,19 +2497,6 @@ export type Moonswap = {
         220,
         157,
         82
-      ]
-    },
-    {
-      "name": "positionClosed",
-      "discriminator": [
-        157,
-        163,
-        227,
-        228,
-        13,
-        97,
-        138,
-        121
       ]
     },
     {
@@ -3527,33 +2571,23 @@ export type Moonswap = {
     },
     {
       "code": 6011,
-      "name": "marginDisabled",
-      "msg": "Margin trading is not enabled for this pool"
-    },
-    {
-      "code": 6012,
-      "name": "leverageTooHigh",
-      "msg": "Leverage is too high"
-    },
-    {
-      "code": 6013,
-      "name": "openInterestExceeded",
-      "msg": "The margin limit of this pool is reached"
-    },
-    {
-      "code": 6014,
       "name": "priceDeviation",
       "msg": "Price is too far from its recent average, try again shortly"
     },
     {
-      "code": 6015,
+      "code": 6012,
       "name": "stopNeedsPool",
       "msg": "Stop orders need a pool that provides the price"
     },
     {
-      "code": 6016,
+      "code": 6013,
       "name": "triggerNotReached",
-      "msg": "Neither liquidation nor stop/take-profit price is reached"
+      "msg": "The stop price is not reached"
+    },
+    {
+      "code": 6014,
+      "name": "nothingToRefund",
+      "msg": "Nothing to refund right now"
     }
   ],
   "types": [
@@ -3655,6 +2689,13 @@ export type Moonswap = {
             "type": "u16"
           },
           {
+            "name": "limitFeeBps",
+            "docs": [
+              "Whole fee of limit and stop orders. All other trades pay the two above together."
+            ],
+            "type": "u16"
+          },
+          {
             "name": "stakerShareBps",
             "docs": [
               "Share of the protocol fee for MSW stakers; the treasury gets the rest."
@@ -3683,48 +2724,12 @@ export type Moonswap = {
             "type": "u32"
           },
           {
-            "name": "maxLeverage",
+            "name": "refundOperator",
             "docs": [
-              "Highest leverage for new positions."
+              "Confirms fees that were paid through Jupiter's widget; see `claim_refund`. The daily",
+              "cap limits what a stolen key could take. The default address switches claims off."
             ],
-            "type": "u8"
-          },
-          {
-            "name": "maintenanceMarginBps",
-            "docs": [
-              "Positions with less equity than this share of their value can be liquidated."
-            ],
-            "type": "u16"
-          }
-        ]
-      }
-    },
-    {
-      "name": "feePaid",
-      "docs": [
-        "Trading fee of a swap that used outside liquidity in the same transaction."
-      ],
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "payer",
             "type": "pubkey"
-          },
-          {
-            "name": "fee",
-            "type": "u64"
-          },
-          {
-            "name": "feeBps",
-            "docs": [
-              "Fee rate the app was supposed to charge, to tell the size of the trade."
-            ],
-            "type": "u16"
-          },
-          {
-            "name": "timestamp",
-            "type": "i64"
           }
         ]
       }
@@ -3740,105 +2745,14 @@ export type Moonswap = {
           },
           {
             "name": "fee",
+            "docs": [
+              "Lamports of fees that were refunded."
+            ],
             "type": "u64"
           },
           {
             "name": "mswAmount",
             "type": "u64"
-          }
-        ]
-      }
-    },
-    {
-      "name": "lendPool",
-      "docs": [
-        "Lenders deposit one asset, margin traders borrow it."
-      ],
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "mint",
-            "type": "pubkey"
-          },
-          {
-            "name": "vault",
-            "type": "pubkey"
-          },
-          {
-            "name": "shareMint",
-            "type": "pubkey"
-          },
-          {
-            "name": "cash",
-            "docs": [
-              "Lendable balance, tracked separately from the vault."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "debt",
-            "docs": [
-              "Outstanding debt including accrued interest."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "debtShares",
-            "type": "u64"
-          },
-          {
-            "name": "lastAccrual",
-            "type": "i64"
-          },
-          {
-            "name": "bump",
-            "type": "u8"
-          }
-        ]
-      }
-    },
-    {
-      "name": "openParams",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "id",
-            "type": "u64"
-          },
-          {
-            "name": "isLong",
-            "type": "bool"
-          },
-          {
-            "name": "collateral",
-            "docs": [
-              "Own lamports."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "borrow",
-            "docs": [
-              "Lamports (long) or tokens (short) to borrow."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "minAmountOut",
-            "docs": [
-              "Least tokens bought (long) or lamports received (short)."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "takeProfit",
-            "type": "u128"
-          },
-          {
-            "name": "stopLoss",
-            "type": "u128"
           }
         ]
       }
@@ -3963,7 +2877,7 @@ export type Moonswap = {
           {
             "name": "slowPrice",
             "docs": [
-              "Averages of the price over `price_window_secs` and `MARGIN_WINDOW_SECS`."
+              "Averages of the price over `price_window_secs` and `STOP_WINDOW_SECS`."
             ],
             "type": {
               "defined": {
@@ -3986,24 +2900,9 @@ export type Moonswap = {
           {
             "name": "refundsEnabled",
             "docs": [
-              "Both are set by the admin after vetting the pool; see README."
+              "Set by the admin after vetting the pool; see README."
             ],
             "type": "bool"
-          },
-          {
-            "name": "marginEnabled",
-            "type": "bool"
-          },
-          {
-            "name": "borrowedSol",
-            "docs": [
-              "Principal currently borrowed by long and short positions of this pool."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "borrowedToken",
-            "type": "u64"
           },
           {
             "name": "bump",
@@ -4029,157 +2928,20 @@ export type Moonswap = {
       }
     },
     {
-      "name": "position",
+      "name": "refundAccount",
       "docs": [
-        "Isolated margin position. Longs borrow SOL and hold tokens, shorts borrow tokens and",
-        "hold SOL (collateral and sale proceeds). Holdings never leave the program."
+        "How much of a trader's fees from the widget is refunded already."
       ],
       "type": {
         "kind": "struct",
         "fields": [
           {
-            "name": "owner",
-            "type": "pubkey"
-          },
-          {
-            "name": "pool",
-            "type": "pubkey"
-          },
-          {
-            "name": "id",
+            "name": "refundedFee",
             "type": "u64"
-          },
-          {
-            "name": "isLong",
-            "type": "bool"
-          },
-          {
-            "name": "collateral",
-            "docs": [
-              "Lamports put in by the owner."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "held",
-            "docs": [
-              "Tokens (long) or lamports (short)."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "debtShares",
-            "type": "u64"
-          },
-          {
-            "name": "principal",
-            "docs": [
-              "Originally borrowed amount: lamports (long) or tokens (short)."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "entrySol",
-            "docs": [
-              "SOL and tokens of the opening trade; their ratio is the entry price."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "entryToken",
-            "type": "u64"
-          },
-          {
-            "name": "takeProfit",
-            "docs": [
-              "Zero = not set."
-            ],
-            "type": "u128"
-          },
-          {
-            "name": "stopLoss",
-            "type": "u128"
-          },
-          {
-            "name": "openedAt",
-            "type": "i64"
           },
           {
             "name": "bump",
             "type": "u8"
-          }
-        ]
-      }
-    },
-    {
-      "name": "positionClosed",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "position",
-            "type": "pubkey"
-          },
-          {
-            "name": "pool",
-            "type": "pubkey"
-          },
-          {
-            "name": "owner",
-            "type": "pubkey"
-          },
-          {
-            "name": "isLong",
-            "type": "bool"
-          },
-          {
-            "name": "liquidated",
-            "type": "bool"
-          },
-          {
-            "name": "collateral",
-            "type": "u64"
-          },
-          {
-            "name": "entrySol",
-            "docs": [
-              "Trades that opened and closed the position."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "entryToken",
-            "type": "u64"
-          },
-          {
-            "name": "exitSol",
-            "type": "u64"
-          },
-          {
-            "name": "exitToken",
-            "type": "u64"
-          },
-          {
-            "name": "openedAt",
-            "type": "i64"
-          },
-          {
-            "name": "closedAt",
-            "type": "i64"
-          },
-          {
-            "name": "payout",
-            "docs": [
-              "Lamports paid out to the owner, without account rent and keeper tip."
-            ],
-            "type": "u64"
-          },
-          {
-            "name": "badDebt",
-            "docs": [
-              "Debt the lenders could not recover, in units of the borrowed asset."
-            ],
-            "type": "u64"
           }
         ]
       }
@@ -4331,15 +3093,6 @@ export type Moonswap = {
           },
           {
             "name": "limitOrder"
-          },
-          {
-            "name": "openPosition"
-          },
-          {
-            "name": "closePosition"
-          },
-          {
-            "name": "liquidation"
           }
         ]
       }

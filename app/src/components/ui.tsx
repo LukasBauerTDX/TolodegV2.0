@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { display, percent, significant } from "../lib/format.ts";
 import { SOL, type Token } from "../lib/moonswap.ts";
 import type { TxStatus } from "../lib/useMoonSwap.ts";
-import type { Route } from "../lib/useRoute.ts";
+import type { Route } from "../lib/mswRoute.ts";
 import { useWalletPicker } from "./Wallet.tsx";
 
 /** Stays in the wallet for network fees and account deposits when "Max" is used on SOL. */
@@ -148,12 +148,12 @@ export function Rows({ rows }: { rows: ([string, ReactNode] | [string, ReactNode
 }
 
 /** The fee is paid in SOL and comes back in MSW. */
-export function FeeRefund(props: { fee: bigint; refund: bigint; msw: Token }) {
-  const { fee, refund, msw } = props;
+export function FeeRefund(props: { fee: bigint; bps: bigint; refund: bigint; msw: Token }) {
+  const { fee, bps, refund, msw } = props;
   return (
     <div className="refund">
       <div>
-        <span>Trading fee</span>
+        <span>Trading fee ({percent(Number(bps) / 10_000)})</span>
         <span>{display(fee, 9)} SOL</span>
       </div>
       <div>
@@ -167,37 +167,30 @@ export function FeeRefund(props: { fee: bigint; refund: bigint; msw: Token }) {
 export const SLIPPAGE = { "10": "0.1%", "50": "0.5%", "100": "1%", "300": "3%" };
 export type Slippage = keyof typeof SLIPPAGE;
 
-/** Everything worth knowing about a route before accepting it. */
+/** Everything worth knowing about a market order before sending it. */
 export function RouteSummary(props: {
   route: Route;
   from: Token;
   to: Token;
   amount: bigint;
   msw: Token;
-  /** The form already shows what arrives. */
-  hideOutput?: boolean;
 }) {
   const { route, from, to, amount, msw } = props;
   const rate = (Number(route.output) / Number(amount)) * 10 ** (from.decimals - to.decimals);
   const rows: Parameters<typeof Rows>[0]["rows"] = [
+    ["You receive", `${display(route.output, to.decimals)} ${to.symbol}`],
     ["At least", `${display(route.minimum, to.decimals)} ${to.symbol}`],
     ["Rate after fee", `1 ${from.symbol} = ${significant(rate)} ${to.symbol}`],
   ];
-  if (!props.hideOutput)
-    rows.unshift(["You receive", `${display(route.output, to.decimals)} ${to.symbol}`]);
-  if (route.impact !== null) {
-    const impact = percent(Math.abs(route.impact));
-    rows.push(route.impact > 0.03 ? ["Price impact", impact, "warn"] : ["Price impact", impact]);
-  }
+  const impact = percent(Math.abs(route.impact));
   rows.push(
-    ["Route", route.source === "0x" ? "0x aggregator" : "MoonSwap pool"],
+    route.impact > 0.03 ? ["Price impact", impact, "warn"] : ["Price impact", impact],
     ["Network fee", `≈ ${display(route.networkFee, 9)} SOL`],
   );
   return (
     <>
       <Rows rows={rows} />
-      <FeeRefund fee={route.fee} refund={route.refund} msw={msw} />
-      {route.feeOnTop && <p className="hint">The trading fee is taken from your SOL balance.</p>}
+      <FeeRefund fee={route.fee} bps={route.feeBps} refund={route.refund} msw={msw} />
     </>
   );
 }

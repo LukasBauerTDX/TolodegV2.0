@@ -1,15 +1,13 @@
 import type { Exchange } from "../lib/useMoonSwap.ts";
 import { go } from "../lib/route.ts";
-import { LendView } from "./LendView.tsx";
-import { PoolsView } from "./PoolsView.tsx";
+import { PoolView } from "./PoolView.tsx";
 import { RefundView } from "./RefundView.tsx";
 import { StakeView } from "./StakeView.tsx";
 import { Choice } from "./ui.tsx";
 
 const VIEWS = {
   stake: ["Stake MSW", StakeView],
-  lend: ["Lend", LendView],
-  pools: ["Pools", PoolsView],
+  pool: ["MSW pool", PoolView],
   refunds: ["Fee refunds", RefundView],
 } as const;
 type View = keyof typeof VIEWS;

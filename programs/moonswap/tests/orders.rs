@@ -59,6 +59,23 @@ fn limit_buy_waits_for_its_price() {
 }
 
 #[test]
+fn orders_pay_the_limit_fee() {
+    let mut env = Env::new();
+    let token = env.listed_token();
+    let (owner, keeper) = (env.trader(10 * SOL), env.trader(0));
+    let before = env.pool(&token);
+    env.place_order(&owner, &token, limit(1, true, 10 * SOL, UNIT))
+        .unwrap();
+    env.execute_order(&keeper, &owner.pubkey(), &token, 1)
+        .unwrap();
+    let after = env.pool(&token);
+    let lp = after.lp_fees - before.lp_fees;
+    let protocol = after.protocol_fees - before.protocol_fees;
+    // 0.1 %, split like the fee of a market order (25 : 5, rounded up for the liquidity providers).
+    assert_eq!((lp + protocol, protocol), (SOL / 100, SOL / 1_000));
+}
+
+#[test]
 fn limit_sell_pays_native_sol() {
     let mut env = Env::new();
     let token = env.listed_token();
@@ -98,7 +115,7 @@ fn stop_loss_needs_a_lasting_price_move() {
         env.execute_order(&keeper, &key, &token, 1),
         "TriggerNotReached",
     );
-    env.advance(MARGIN_WINDOW_SECS as i64);
+    env.advance(STOP_WINDOW_SECS as i64);
     env.execute_order(&keeper, &key, &token, 1).unwrap();
 }
 
@@ -111,13 +128,13 @@ fn stop_buy_triggers_upwards() {
     let mut order = limit(1, true, SOL, 70 * UNIT);
     order.stop_price = q64(0.011);
     env.place_order(&owner, &token, order).unwrap();
-    env.advance(MARGIN_WINDOW_SECS as i64);
+    env.advance(STOP_WINDOW_SECS as i64);
     assert_err(
         env.execute_order(&keeper, &key, &token, 1),
         "TriggerNotReached",
     );
     env.whale_buys(&token, 60 * SOL);
-    env.advance(MARGIN_WINDOW_SECS as i64);
+    env.advance(STOP_WINDOW_SECS as i64);
     env.execute_order(&keeper, &key, &token, 1).unwrap();
 }
 

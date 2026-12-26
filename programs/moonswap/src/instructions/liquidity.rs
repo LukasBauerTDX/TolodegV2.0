@@ -62,9 +62,6 @@ pub fn create_pool(ctx: Context<CreatePool>) -> Result<()> {
         fast_price: Average::default(),
         last_update: 0,
         refunds_enabled: false,
-        margin_enabled: false,
-        borrowed_sol: 0,
-        borrowed_token: 0,
         bump: ctx.bumps.pool,
     });
     emit!(PoolCreated {

@@ -1,66 +1,52 @@
 import { useWallet } from "@solana/wallet-adapter-react";
 import { useCallback, useState, type ReactNode } from "react";
-import { fetchResults, fetchTrades, hasHistory, type TradeRow } from "../lib/api.ts";
-import { clock, dateTime, display, editablePrice, formatPrice, formatQ64, percent, sol } from "../lib/format.ts";
-import { parsePrice, priceToNumber, spotPrice } from "../lib/math.ts";
-import {
-  SOL,
-  big,
-  limitPrice,
-  reservesOf,
-  viewPosition,
-  type Position,
-  type Token,
-} from "../lib/moonswap.ts";
-import { useRemote, useSend, type Exchange } from "../lib/useMoonSwap.ts";
+import { fetchResults, fetchTrades, type TradeRow } from "../lib/api.ts";
+import { clock, dateTime, display, formatPrice, formatQ64, percent, sol } from "../lib/format.ts";
+import { priceToNumber, spotPrice } from "../lib/math.ts";
+import { SOL, big, limitPrice, reservesOf } from "../lib/moonswap.ts";
+import { useRemote, useSend, type Board, type Exchange } from "../lib/useMoonSwap.ts";
 import { Choice, StatusMessage } from "./ui.tsx";
 
-/** Of the position size: with leverage, the payout moves by a multiple of the price. */
-const CLOSE_SLIPPAGE = 100n;
 const KINDS: Record<TradeRow["kind"], string> = {
   swap: "Market",
   limitOrder: "Limit/Stop",
-  external: "Market (0x)",
-  openPosition: "Margin open",
-  closePosition: "Margin close",
-  liquidation: "Liquidation",
+  widget: "Market (Jupiter)",
 };
-type View = "positions" | "orders" | "trades" | "results";
+type View = "orders" | "trades" | "results";
 
-export function AccountPanel({ exchange, initial }: { exchange: Exchange; initial: View }) {
+export function AccountPanel({ board, exchange }: { board: Board; exchange?: Exchange }) {
   const { publicKey } = useWallet();
-  const [view, setView] = useState<View>(initial);
-  const orders = exchange.orders.filter((o) => publicKey && o.state.owner.equals(publicKey));
+  const [view, setView] = useState<View>(exchange ? "orders" : "trades");
+  const orders = board.orders.filter((o) => publicKey && o.state.owner.equals(publicKey));
   return (
     <section className="panel account" aria-label="My account">
       <Choice
         label="My account"
         className="tabs"
-        options={{
-          positions: `Positions (${exchange.positions.length})`,
-          orders: `Open orders (${orders.length})`,
-          trades: "My trades",
-          results: "Results",
-        }}
+        options={
+          {
+            ...(exchange && { orders: `Open orders (${orders.length})` }),
+            trades: "My trades",
+            results: "Results",
+          } as Record<View, string>
+        }
         value={view}
         onChange={setView}
       />
       {!publicKey ? (
-        <p className="empty">Connect your wallet to see positions and orders.</p>
-      ) : view === "positions" ? (
-        <Positions exchange={exchange} />
-      ) : view === "orders" ? (
+        <p className="empty">Connect your wallet to see your trades.</p>
+      ) : view === "orders" && exchange ? (
         <Orders exchange={exchange} orders={orders} />
       ) : view === "results" ? (
-        <Results exchange={exchange} owner={publicKey.toBase58()} />
+        <Results board={board} owner={publicKey.toBase58()} />
       ) : (
-        <MyTrades exchange={exchange} trader={publicKey.toBase58()} />
+        <MyTrades board={board} trader={publicKey.toBase58()} />
       )}
     </section>
   );
 }
 
-function Table({ head, children }: { head: string[]; children: ReactNode }) {
+export function Table({ head, children }: { head: string[]; children: ReactNode }) {
   return (
     <div className="scroll-x">
       <table className="data">
@@ -77,144 +63,9 @@ function Table({ head, children }: { head: string[]; children: ReactNode }) {
   );
 }
 
-const Direction = ({ up, children }: { up: boolean; children: ReactNode }) => (
+export const Direction = ({ up, children }: { up: boolean; children: ReactNode }) => (
   <span className={`tag ${up ? "up" : "down"}`}>{children}</span>
 );
-
-function Positions({ exchange }: { exchange: Exchange }) {
-  const { client, config, msw, positions } = exchange;
-  const { status, send, busy } = useSend(exchange.refresh);
-  const [editing, setEditing] = useState<string | null>(null);
-  if (positions.length === 0)
-    return (
-      <>
-        <p className="empty">No open positions.</p>
-        <StatusMessage status={status} />
-      </>
-    );
-  const head = ["Market", "Size", "Entry", "Price", "Liquidation", "PnL", "TP / SL", "Actions"];
-  return (
-    <>
-      <Table head={head}>
-        {positions.map((position) => {
-          const { state: p } = position;
-          const pool = exchange.poolAt(p.pool);
-          const token = pool && exchange.tokenOf(pool);
-          const lend = pool && exchange.lendPoolFor(p.isLong ? SOL.mint : pool.state.tokenMint);
-          if (!pool || !token || !lend) return null;
-          const view = viewPosition(position, pool, lend, config);
-          const key = position.address.toBase58();
-          const q64 = (n: bigint) => formatQ64(n, token.decimals);
-          const minimum = view.equity - (view.value * CLOSE_SLIPPAGE) / 10_000n;
-          const close = () =>
-            send((user) =>
-              client.closePosition(
-                user,
-                position,
-                token,
-                minimum > 0n ? minimum : 0n,
-                config,
-                msw,
-              ),
-            );
-          return (
-            <tr key={key}>
-              <td>
-                {token.symbol}/SOL{" "}
-                <Direction up={p.isLong}>
-                  {p.isLong ? "Long" : "Short"}{" "}
-                  {view.leverage.toFixed(1)}×
-                </Direction>
-              </td>
-              <td>{sol(view.value)} SOL</td>
-              <td>{q64(view.entryPrice)}</td>
-              <td>{q64(spotPrice(reservesOf(pool)))}</td>
-              <td>{q64(view.liquidationPrice)}</td>
-              <td>
-                {sol(view.pnl, true)} SOL
-                <small> {percent(Number(view.pnl) / Number(big(p.collateral)), 1, true)}</small>
-              </td>
-              <td>
-                {editing === key ? (
-                  <Triggers
-                    position={position}
-                    token={token}
-                    busy={busy}
-                    onSave={async (profit, loss) => {
-                      if (await send(() => client.setTriggers(position, profit, loss)))
-                        setEditing(null);
-                    }}
-                  />
-                ) : (
-                  `${q64(big(p.takeProfit))} / ${q64(big(p.stopLoss))}`
-                )}
-              </td>
-              <td className="actions">
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => setEditing(editing === key ? null : key)}
-                >
-                  {editing === key ? "Cancel" : "TP/SL"}
-                </button>
-                <button type="button" className="ghost" disabled={busy} onClick={() => void close()}>
-                  Close
-                </button>
-              </td>
-            </tr>
-          );
-        })}
-      </Table>
-      <StatusMessage status={status} />
-      <p className="hint">
-        PnL after interest, closing fee and price impact, without the MSW refund.
-      </p>
-    </>
-  );
-}
-
-function Triggers(props: {
-  position: Position;
-  token: Token;
-  busy: boolean;
-  onSave: (profit: bigint, loss: bigint) => Promise<void>;
-}) {
-  const { decimals } = props.token;
-  const initial = (value: bigint) =>
-    value > 0n ? editablePrice(priceToNumber(value, decimals)) : "";
-  const [profit, setProfit] = useState(initial(big(props.position.state.takeProfit)));
-  const [loss, setLoss] = useState(initial(big(props.position.state.stopLoss)));
-  // Empty means "none"; null marks something that is not a price.
-  const parse = (text: string) => (text.trim() === "" ? 0n : parsePrice(text, decimals));
-  const [p, l] = [parse(profit), parse(loss)];
-  return (
-    <form
-      className="triggers"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (p !== null && l !== null) void props.onSave(p, l);
-      }}
-    >
-      <input
-        aria-label="Take profit"
-        placeholder="TP"
-        inputMode="decimal"
-        value={profit}
-        onChange={(e) => setProfit(e.target.value)}
-      />
-      <input
-        aria-label="Stop loss"
-        placeholder="SL"
-        inputMode="decimal"
-        value={loss}
-        onChange={(e) => setLoss(e.target.value)}
-      />
-      <button type="submit" className="ghost" disabled={props.busy || p === null || l === null}>
-        Save
-      </button>
-    </form>
-  );
-}
 
 function Orders({ exchange, orders }: { exchange: Exchange; orders: Exchange["orders"] }) {
   const { status, send, busy } = useSend(exchange.refresh);
@@ -230,7 +81,7 @@ function Orders({ exchange, orders }: { exchange: Exchange; orders: Exchange["or
       <Table head={["Market", "Type", "Amount", "Stop", "Limit", "Price", "Placed", "Actions"]}>
         {orders.map((order) => {
           const { state: o } = order;
-          const pool = o.pool && exchange.poolAt(o.pool);
+          const pool = o.pool && exchange.mswPool;
           const token = exchange.tokenAt(o.tokenMint.toBase58())!;
           const input = o.isBuy ? SOL : token;
           return (
@@ -245,7 +96,7 @@ function Orders({ exchange, orders }: { exchange: Exchange; orders: Exchange["or
               </td>
               <td>{formatQ64(big(o.stopPrice), token.decimals)}</td>
               <td>{formatQ64(limitPrice(order), token.decimals)}</td>
-              <td>{pool ? formatQ64(spotPrice(reservesOf(pool)), token.decimals) : "0x"}</td>
+              <td>{pool ? formatQ64(spotPrice(reservesOf(pool)), token.decimals) : "–"}</td>
               <td>{dateTime(o.createdAt.toNumber())}</td>
               <td className="actions">
                 <button
@@ -266,17 +117,25 @@ function Orders({ exchange, orders }: { exchange: Exchange; orders: Exchange["or
   );
 }
 
-function MyTrades({ exchange, trader }: { exchange: Exchange; trader: string }) {
-  const load = useCallback(() => fetchTrades({ trader }), [trader]);
+/** The widget can trade any token, so past trades may contain unknown ones. */
+const learn = ({ tokenAt, learnTokens }: Board, list: { pool: string }[]) =>
+  learnTokens([...new Set(list.map((l) => l.pool))].filter((pool) => !tokenAt(pool)));
+
+function MyTrades({ board, trader }: { board: Board; trader: string }) {
+  const load = useCallback(async () => {
+    const trades = await fetchTrades({ trader });
+    await learn(board, trades);
+    return trades;
+  }, [trader]);
   const { data, failed } = useRemote(load, 5_000);
-  if (!hasHistory || (failed && !data))
+  if (failed && !data)
     return <p className="empty">Trade history is unavailable right now.</p>;
   if (!data) return <p className="empty">Loading…</p>;
   if (data.length === 0) return <p className="empty">No trades yet.</p>;
   return (
     <Table head={["Time", "Market", "Type", "Amount", "Price", "Total"]}>
       {data.map((t) => {
-        const token = exchange.tokenAt(t.pool);
+        const token = board.tokenAt(t.pool);
         if (!token) return null;
         return (
           <tr key={t.id}>
@@ -297,29 +156,29 @@ function MyTrades({ exchange, trader }: { exchange: Exchange; trader: string }) 
   );
 }
 
-/** Finished trades with their profit or loss. */
-function Results({ exchange, owner }: { exchange: Exchange; owner: string }) {
-  const load = useCallback(() => fetchResults(owner), [owner]);
+/** Sales with their profit or loss. */
+function Results({ board, owner }: { board: Board; owner: string }) {
+  const load = useCallback(async () => {
+    const results = await fetchResults(owner);
+    await learn(board, results);
+    return results;
+  }, [owner]);
   const { data, failed } = useRemote(load, 5_000);
   if (failed && !data) return <p className="empty">Results are unavailable right now.</p>;
   if (!data) return <p className="empty">Loading…</p>;
   if (data.length === 0)
-    return <p className="empty">Close a position or sell a token to see how the trade went.</p>;
+    return <p className="empty">Sell a token you bought here to see how the trade went.</p>;
   return (
-    <Table head={["Closed", "Market", "Entry", "Exit", "PnL"]}>
+    <Table head={["Sold", "Market", "Bought at", "Sold at", "PnL"]}>
       {data.map((r) => {
-        const token = exchange.tokenAt(r.pool);
+        const token = board.tokenAt(r.pool);
         if (!token) return null;
         const scale = 10 ** (token.decimals - 9);
         return (
           <tr key={r.key}>
             <td>{dateTime(r.time)}</td>
             <td>
-              {token.symbol}/SOL{" "}
-              <Direction up={r.kind !== "short"}>
-                {r.kind === "spot" ? "Spot" : r.kind === "long" ? "Long" : "Short"}
-              </Direction>
-              {r.liquidated && <small> liquidated</small>}
+              {token.symbol}/SOL
             </td>
             <td>{formatPrice(r.entryPrice * scale)}</td>
             <td>{formatPrice(r.exitPrice * scale)}</td>

@@ -75,11 +75,18 @@ fn fees_are_always_paid_in_sol() {
     let fees = env.pool(&token).protocol_fees;
     assert!(fees > 9_900_000 && fees < 10_200_000, "{fees}");
 
-    assert!(env.collect_fees(&token, &user.pubkey()).is_err());
+    assert!(env.collect_fees(&token, &user.pubkey(), fees).is_err());
+    env.fund_treasury();
     let treasury = env.treasury.pubkey();
-    env.collect_fees(&token, &treasury).unwrap();
+    let before = env.svm.get_balance(&treasury).unwrap();
+    // The payer advances the amount, so it can be collected in parts.
+    env.collect_fees(&token, &treasury, 4_000_000).unwrap();
+    assert_eq!(env.pool(&token).protocol_fees, fees - 4_000_000);
+    env.collect_fees(&token, &treasury, u64::MAX).unwrap();
+    assert_err(env.collect_fees(&token, &treasury, 1), "ZeroAmount");
     // The other half goes to the stakers.
-    assert_eq!(env.balance(&treasury, &WSOL_MINT), fees - fees / 2);
+    let received = env.svm.get_balance(&treasury).unwrap() - before;
+    assert_eq!(received, fees - fees / 2);
     assert_eq!(env.token(&pda(&[STAKE_REWARDS_SEED])).amount, fees / 2);
     env.assert_solvent(&token);
 }
@@ -159,7 +166,6 @@ fn unsupported_mints_are_rejected() {
     let mut env = Env::new();
     let fee_mint = env.create_transfer_fee_mint();
     assert_err(env.create_pool(&fee_mint), "UnsupportedMintExtension");
-    assert_err(env.create_lend_pool(&fee_mint), "UnsupportedMintExtension");
     assert!(env.create_pool(&WSOL_MINT).is_err());
 }
 
@@ -182,11 +188,7 @@ fn admin_rights_are_enforced_and_transferable() {
     let params = env.config().params;
     assert_err(env.update_config(&mallory, params), "Unauthorized");
     for data in [
-        moonswap::instruction::SetPoolFeatures {
-            refunds: true,
-            margin: true,
-        }
-        .data(),
+        moonswap::instruction::SetPoolFeatures { refunds: true }.data(),
         moonswap::instruction::SetReferencePool {}.data(),
     ] {
         assert_err(
@@ -199,9 +201,9 @@ fn admin_rights_are_enforced_and_transferable() {
     let invalid: [fn(&mut moonswap::state::ConfigParams); 5] = [
         |p| p.protocol_fee_bps = 476, // 25 + 476 > 500
         |p| p.refund_bps = 10_001,    // more than the fee
-        |p| p.max_leverage = 11,      // above the hard limit
-        |p| p.max_leverage = 0,
-        |p| p.maintenance_margin_bps = 1_800, // 5x could never be opened
+        |p| p.limit_fee_bps = 501,
+        |p| p.staker_share_bps = 10_001,
+        |p| p.price_window_secs = 59,
     ];
     for change in invalid {
         let mut bad = params;

@@ -305,7 +305,7 @@ dialog::backdrop {
   background: var(--hover);
 }
 
-/* --- choosing tokens and markets --- */
+/* --- choosing markets --- */
 .token-icon {
   flex: none;
   display: grid;
@@ -408,50 +408,8 @@ dialog::backdrop {
 .search::placeholder {
   color: var(--muted);
 }
-.picker-dialog .empty,
-.add {
+.picker-dialog .empty {
   margin: 12px 16px;
-}
-.options {
-  flex: 1;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  border-top: 1px solid var(--line);
-  list-style: none;
-}
-.options:empty {
-  display: none;
-}
-.options button {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 16px;
-  border: 0;
-  background: none;
-  text-align: left;
-}
-.options button:hover,
-.options button[aria-pressed="true"] {
-  background: var(--field);
-}
-.options strong,
-.options small {
-  display: block;
-  line-height: 1.35;
-}
-.options strong {
-  font-weight: 600;
-}
-.options small,
-.options code {
-  color: var(--muted);
-}
-.options code {
-  margin-left: auto;
 }
 .markets {
   display: block;
@@ -554,15 +512,6 @@ main.full > .notice {
 .card > .link {
   margin-bottom: 12px;
 }
-.card-head {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-
 /* --- trading terminal --- */
 .terminal {
   flex: 1;
@@ -811,6 +760,9 @@ th {
 .data tbody tr {
   border-top: 1px solid var(--line);
 }
+.data td:is(.up, .down) {
+  color: var(--tone);
+}
 .data small {
   color: var(--muted);
 }
@@ -818,20 +770,8 @@ th {
   display: flex;
   gap: 6px;
 }
-.actions .ghost,
-.triggers .ghost {
+.actions .ghost {
   padding: 2px 9px;
-}
-.triggers {
-  display: flex;
-  gap: 4px;
-}
-.triggers input {
-  width: 92px;
-  padding: 2px 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--field);
 }
 .tag {
   display: inline-block;
@@ -853,6 +793,26 @@ th {
 .arrow.down {
   border-top: 6px solid var(--down);
   border-bottom: 0;
+}
+
+/* --- Jupiter's swap form --- */
+:root {
+  --jupiter-plugin-primary: 232, 187, 74;
+  --jupiter-plugin-background: 17, 20, 27;
+  --jupiter-plugin-primaryText: 232, 234, 240;
+  --jupiter-plugin-warning: 239, 106, 91;
+  --jupiter-plugin-interactive: 33, 38, 51;
+  --jupiter-plugin-module: 25, 29, 39;
+}
+.swap {
+  width: 100%;
+  max-width: 420px;
+}
+.widget {
+  height: 470px;
+}
+.swap .widget {
+  height: 520px;
 }
 
 /* --- forms --- */
@@ -919,29 +879,41 @@ th {
   background: var(--down);
   color: #2a0905;
 }
-.choice.labelled,
-.choice.inline {
+.choice.labelled {
   align-items: center;
   margin: 10px 0;
 }
 .choice.labelled::before {
-  content: "Slippage";
+  content: attr(aria-label);
   margin-right: auto;
   color: var(--muted);
 }
-.choice.labelled button,
-.choice.inline button {
+.choice.labelled button {
   padding: 2px 7px;
   font-size: 0.9rem;
 }
-.choice.inline {
-  margin: 0;
-}
-.choice.inline::before {
-  content: "Slippage";
-  margin-right: 4px;
+.slider {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
   color: var(--muted);
-  font-size: 0.9rem;
+}
+.slider span {
+  display: flex;
+  justify-content: space-between;
+}
+.slider b {
+  color: var(--text);
+  font-weight: 600;
+}
+.slider input {
+  width: 100%;
+  accent-color: var(--moon);
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 .choice.sections {
   max-width: 100%;
@@ -1028,46 +1000,9 @@ th {
   background: var(--hover);
   color: var(--text);
 }
-.pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-.slider {
-  display: block;
-  margin: 8px 0 12px;
-}
-.slider > span {
-  display: flex;
-  justify-content: space-between;
-  color: var(--muted);
-}
-.slider strong {
-  color: var(--text);
-  font-weight: 600;
-}
-.slider .ticks {
-  font-size: 0.9rem;
-}
 input[type="range"] {
   width: 100%;
   accent-color: var(--moon);
-}
-.flip {
-  position: relative;
-  display: grid;
-  place-content: center;
-  width: 34px;
-  height: 34px;
-  margin: -14px auto -8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--muted);
-}
-.flip:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 .refund {
   margin: 8px 0;
@@ -1138,38 +1073,6 @@ dd {
   font-size: 1.2rem;
   font-weight: 600;
 }
-.pools {
-  margin: 16px -20px -20px;
-  padding: 0;
-  list-style: none;
-}
-.pools button {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 16px;
-  width: 100%;
-  padding: 13px 20px;
-  border: 0;
-  border-top: 1px solid var(--line);
-  background: none;
-  text-align: left;
-}
-.pools button:hover {
-  background: var(--field);
-}
-.pools strong {
-  min-width: 110px;
-  font-weight: 600;
-}
-.pools button > span:nth-child(2) {
-  color: var(--muted);
-}
-.badge {
-  margin-left: auto;
-  color: var(--moon);
-  font-size: 0.9rem;
-}
 label.text {
   display: grid;
   gap: 6px;
@@ -1194,6 +1097,11 @@ label.text input:not([type="range"]) {
   border-radius: 8px;
   background: color-mix(in srgb, var(--moon) 6%, var(--card));
 }
+.claim .primary {
+  width: auto;
+  margin: 0;
+  padding-inline: 24px;
+}
 .claim strong {
   display: block;
   font-size: 1.25rem;
@@ -1201,6 +1109,15 @@ label.text input:not([type="range"]) {
 }
 
 /* --- narrow screens --- */
+@media (min-width: 761px) {
+  .terminal.leverage {
+    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-areas:
+      "strip strip"
+      "chart form"
+      "account form";
+  }
+}
 @media (max-width: 1180px) {
   .terminal {
     grid-template-columns: minmax(0, 1fr) 320px;

@@ -1,0 +1,18 @@
+# Names ending in .local get a certificate of Caddy's own authority, which every device has to
+# trust once (http://<name>/ca.crt). Real domains get one from Let's Encrypt.
+{$SITE_ADDRESS} {
+	encode zstd gzip
+	reverse_proxy app:8787
+}
+
+http://{$SITE_ADDRESS} {
+	handle /ca.crt {
+		root * /data/caddy/pki/authorities/local
+		rewrite * /root.crt
+		header Content-Type application/x-x509-ca-cert
+		file_server
+	}
+	handle {
+		redir https://{host}{uri}
+	}
+}

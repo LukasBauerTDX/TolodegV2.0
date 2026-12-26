@@ -2,7 +2,7 @@ use crate::{
     constants::*,
     errors::MoonSwapError,
     events::{Trade, TradeKind},
-    math::{self, mul_div, mul_div_ceil, Amount, Fees, Quote},
+    math::{self, mul_div, Amount, Fees, Quote},
     price::{self, Average},
 };
 use anchor_lang::prelude::*;
@@ -15,6 +15,8 @@ pub struct ConfigParams {
     pub lp_fee_bps: u16,
     /// Fee that goes to stakers and treasury.
     pub protocol_fee_bps: u16,
+    /// Whole fee of limit and stop orders. All other trades pay the two above together.
+    pub limit_fee_bps: u16,
     /// Share of the protocol fee for MSW stakers; the treasury gets the rest.
     pub staker_share_bps: u16,
     /// Share of the trading fee paid back in MSW; 10 000 = all of it.
@@ -23,10 +25,9 @@ pub struct ConfigParams {
     pub daily_refund_cap: u64,
     /// Averaging window of the MSW price used for refunds.
     pub price_window_secs: u32,
-    /// Highest leverage for new positions.
-    pub max_leverage: u8,
-    /// Positions with less equity than this share of their value can be liquidated.
-    pub maintenance_margin_bps: u16,
+    /// Confirms fees that were paid through Jupiter's widget; see `claim_refund`. The daily
+    /// cap limits what a stolen key could take. The default address switches claims off.
+    pub refund_operator: Pubkey,
 }
 
 impl ConfigParams {
@@ -35,28 +36,33 @@ impl ConfigParams {
             self.treasury != Pubkey::default()
                 && self.lp_fee_bps as u32 + self.protocol_fee_bps as u32
                     <= MAX_TOTAL_FEE_BPS as u32
+                && self.limit_fee_bps <= MAX_TOTAL_FEE_BPS
                 && self.refund_bps as u64 <= BPS_DENOMINATOR
                 && self.staker_share_bps as u64 <= BPS_DENOMINATOR
                 && (MIN_PRICE_WINDOW_SECS..=MAX_PRICE_WINDOW_SECS)
-                    .contains(&self.price_window_secs)
-                && (1..=MAX_LEVERAGE).contains(&self.max_leverage)
-                // Lenders need a cushion, and max leverage must be openable at all.
-                && self.maintenance_margin_bps >= 300
-                && self.maintenance_margin_bps + INITIAL_MARGIN_BUFFER_BPS
-                    < 10_000 / self.max_leverage as u16,
+                    .contains(&self.price_window_secs),
             MoonSwapError::InvalidConfig
         );
         Ok(())
     }
 
-    pub fn total_fee_bps(&self) -> u16 {
+    pub fn market_fee_bps(&self) -> u16 {
         self.lp_fee_bps + self.protocol_fee_bps
     }
 
-    pub fn fees(&self) -> Fees {
+    pub fn fees(&self, kind: TradeKind) -> Fees {
+        if kind != TradeKind::LimitOrder {
+            return Fees {
+                lp_bps: self.lp_fee_bps,
+                protocol_bps: self.protocol_fee_bps,
+            };
+        }
+        // Liquidity providers and protocol share it like the fee of any other trade.
+        let total = self.market_fee_bps().max(1) as u32;
+        let lp_bps = (self.limit_fee_bps as u32 * self.lp_fee_bps as u32).div_ceil(total) as u16;
         Fees {
-            lp_bps: self.lp_fee_bps,
-            protocol_bps: self.protocol_fee_bps,
+            lp_bps,
+            protocol_bps: self.limit_fee_bps - lp_bps,
         }
     }
 }
@@ -116,16 +122,12 @@ pub struct Pool {
     pub lp_fees: u64,
     /// Lamports waiting for stakers and treasury.
     pub protocol_fees: u64,
-    /// Averages of the price over `price_window_secs` and `MARGIN_WINDOW_SECS`.
+    /// Averages of the price over `price_window_secs` and `STOP_WINDOW_SECS`.
     pub slow_price: Average,
     pub fast_price: Average,
     pub last_update: i64,
-    /// Both are set by the admin after vetting the pool; see README.
+    /// Set by the admin after vetting the pool; see README.
     pub refunds_enabled: bool,
-    pub margin_enabled: bool,
-    /// Principal currently borrowed by long and short positions of this pool.
-    pub borrowed_sol: u64,
-    pub borrowed_token: u64,
     pub bump: u8,
 }
 
@@ -142,7 +144,7 @@ impl Pool {
         }
         let elapsed = now.saturating_sub(self.last_update).max(0) as u64;
         self.slow_price.update(spot, elapsed, slow_window);
-        self.fast_price.update(spot, elapsed, MARGIN_WINDOW_SECS);
+        self.fast_price.update(spot, elapsed, STOP_WINDOW_SECS);
         self.last_update = self.last_update.max(now);
     }
 
@@ -170,7 +172,12 @@ impl Pool {
             math::quote_buy
         } else {
             math::quote_sell
-        }(amount, self.reserve_sol, self.reserve_token, params.fees())?;
+        }(
+            amount,
+            self.reserve_sol,
+            self.reserve_token,
+            params.fees(kind),
+        )?;
         let k_before = self.reserve_sol as u128 * self.reserve_token as u128;
         let (sol, token) = if is_buy {
             (
@@ -221,91 +228,12 @@ impl Pool {
     }
 }
 
-/// Lenders deposit one asset, margin traders borrow it.
+/// How much of a trader's fees from the widget is refunded already.
 #[account]
 #[derive(InitSpace)]
-pub struct LendPool {
-    pub mint: Pubkey,
-    pub vault: Pubkey,
-    pub share_mint: Pubkey,
-    /// Lendable balance, tracked separately from the vault.
-    pub cash: u64,
-    /// Outstanding debt including accrued interest.
-    pub debt: u64,
-    pub debt_shares: u64,
-    pub last_accrual: i64,
+pub struct RefundAccount {
+    pub refunded_fee: u64,
     pub bump: u8,
-}
-
-impl LendPool {
-    pub fn accrue(&mut self, now: i64) -> Result<()> {
-        let elapsed = now.saturating_sub(self.last_accrual).max(0) as u128;
-        self.last_accrual = self.last_accrual.max(now);
-        if self.debt == 0 || elapsed == 0 {
-            return Ok(());
-        }
-        let assets = self.assets()? as u128;
-        let debt = self.debt as u128;
-        let rate_bps = BORROW_BASE_BPS as u128 + BORROW_SLOPE_BPS as u128 * debt / assets;
-        // debt < 2^64, rate < 2^13, elapsed < 2^40: fits into u128.
-        let interest =
-            debt * rate_bps * elapsed / (BPS_DENOMINATOR as u128 * SECONDS_PER_YEAR as u128);
-        self.debt = u64::try_from(debt + interest).map_err(|_| MoonSwapError::MathOverflow)?;
-        Ok(())
-    }
-
-    /// Everything that belongs to the lenders.
-    pub fn assets(&self) -> Result<u64> {
-        self.cash
-            .checked_add(self.debt)
-            .ok_or_else(|| error!(MoonSwapError::MathOverflow))
-    }
-
-    pub fn shares_for_deposit(&self, amount: u64, supply: u64) -> Result<u64> {
-        mul_div(amount, supply + MINIMUM_LIQUIDITY, self.assets()? + 1)
-    }
-
-    pub fn amount_for_shares(&self, shares: u64, supply: u64) -> Result<u64> {
-        mul_div(shares, self.assets()? + 1, supply + MINIMUM_LIQUIDITY)
-    }
-
-    /// Books a loan and returns the debt shares.
-    pub fn borrow(&mut self, amount: u64) -> Result<u64> {
-        self.cash = self
-            .cash
-            .checked_sub(amount)
-            .ok_or(MoonSwapError::InsufficientLiquidity)?;
-        let shares = if self.debt_shares == 0 || self.debt == 0 {
-            amount
-        } else {
-            mul_div_ceil(amount, self.debt_shares, self.debt)?
-        };
-        self.debt += amount;
-        self.debt_shares = self
-            .debt_shares
-            .checked_add(shares)
-            .ok_or(MoonSwapError::MathOverflow)?;
-        Ok(shares)
-    }
-
-    pub fn debt_of(&self, shares: u64) -> Result<u64> {
-        if self.debt_shares == 0 {
-            return Ok(0);
-        }
-        Ok(mul_div_ceil(shares, self.debt, self.debt_shares)?.min(self.debt))
-    }
-
-    /// Settles all of `shares` with `paid`; a shortfall is borne by the lenders.
-    pub fn settle(&mut self, shares: u64, paid: u64) -> Result<()> {
-        let owed = self.debt_of(shares)?;
-        self.debt -= owed;
-        self.debt_shares -= shares;
-        self.cash = self
-            .cash
-            .checked_add(paid)
-            .ok_or(MoonSwapError::MathOverflow)?;
-        Ok(())
-    }
 }
 
 /// Resting order. The input sits in an escrow only this program can move.
@@ -337,57 +265,6 @@ impl Order {
             } else {
                 price <= self.stop_price
             }
-    }
-}
-
-/// Isolated margin position. Longs borrow SOL and hold tokens, shorts borrow tokens and
-/// hold SOL (collateral and sale proceeds). Holdings never leave the program.
-#[account]
-#[derive(InitSpace)]
-pub struct Position {
-    pub owner: Pubkey,
-    pub pool: Pubkey,
-    pub id: u64,
-    pub is_long: bool,
-    /// Lamports put in by the owner.
-    pub collateral: u64,
-    /// Tokens (long) or lamports (short).
-    pub held: u64,
-    pub debt_shares: u64,
-    /// Originally borrowed amount: lamports (long) or tokens (short).
-    pub principal: u64,
-    /// SOL and tokens of the opening trade; their ratio is the entry price.
-    pub entry_sol: u64,
-    pub entry_token: u64,
-    /// Zero = not set.
-    pub take_profit: u128,
-    pub stop_loss: u128,
-    pub opened_at: i64,
-    pub bump: u8,
-}
-
-impl Position {
-    /// Whether equity at `price` is below `margin_bps` of the position's value.
-    pub fn is_below_margin(&self, debt: u64, price: u128, margin_bps: u16) -> bool {
-        let (assets, liabilities, notional) = if self.is_long {
-            let value = price::to_lamports(self.held, price);
-            (value, debt, value)
-        } else {
-            let value = price::to_lamports(debt, price);
-            (self.held, value, value)
-        };
-        let equity = assets.saturating_sub(liabilities) as u128;
-        equity * (BPS_DENOMINATOR as u128) < notional as u128 * margin_bps as u128
-            || assets <= liabilities
-    }
-
-    pub fn is_triggered(&self, price: u128) -> bool {
-        let (up, down) = if self.is_long {
-            (self.take_profit, self.stop_loss)
-        } else {
-            (self.stop_loss, self.take_profit)
-        };
-        (up != 0 && price >= up) || (down != 0 && price <= down)
     }
 }
 

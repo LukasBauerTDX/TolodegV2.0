@@ -21,6 +21,15 @@ export const compact = (amount: number) =>
     : short.format(amount);
 export const usd = (amount: number) =>
   `$${short.format(amount >= 1 ? Math.round(amount) : amount)}`;
+/** "$1 234.50" */
+export const money = (amount: number, signed = false) =>
+  join(
+    new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: "USD",
+      signDisplay: signed ? "exceptZero" : "auto",
+    }).formatToParts(amount),
+  );
 /** Lamports as SOL with at most four decimals, for tables. */
 export const sol = (lamports: bigint, signed = false) =>
   join(

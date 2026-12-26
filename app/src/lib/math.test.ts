@@ -8,7 +8,6 @@ import {
   parsePrice,
   priceToNumber,
   quoteExactIn,
-  solForTokens,
   spotPrice,
 } from "./math.ts";
 
@@ -20,13 +19,6 @@ test("quotes equal the values asserted in the program tests", () => {
   assert.deepEqual(quoteExactIn(false, 1_000n, million, 30n), { sol: 996n, token: 1_000n, fee: 3n });
   assert.equal(quoteExactIn(true, 10_000_000_000n, pool, 30n)?.token, 987_158_034n);
   assert.equal(quoteExactIn(true, 0n, million, 30n), null);
-});
-
-test("buying back a debt needs just enough SOL", () => {
-  const sol = solForTokens(1_000_000_000n, pool, 30n)!;
-  assert.ok(quoteExactIn(true, sol, pool, 30n)!.token >= 1_000_000_000n);
-  assert.ok(quoteExactIn(true, sol - 1_000n, pool, 30n)!.token < 1_000_000_000n);
-  assert.equal(solForTokens(pool.token, pool, 30n), null);
 });
 
 test("prices convert between text, Q64.64 and numbers", () => {

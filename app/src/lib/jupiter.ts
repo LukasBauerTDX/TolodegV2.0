@@ -1,4 +1,4 @@
-// Turns routes of 0x (see services/zeroex.ts) into instructions. Shared by app and keeper.
+// Turns routes of Jupiter (see services/jupiter.ts) into instructions for the keeper.
 import {
   PublicKey,
   TransactionInstruction,
@@ -7,17 +7,29 @@ import {
   type AddressLookupTableAccount,
   type Connection,
 } from "@solana/web3.js";
-import type { ZeroExQuote } from "./api.ts";
+import type { OutsideRoute } from "./moonswap.ts";
+
+/** A route found by Jupiter. Amounts are base units. */
+export interface JupiterQuote {
+  amountOut: string;
+  minAmountOut: string;
+  /** Usual priority fee right now, in millionths of a lamport per compute unit. */
+  unitPrice: string;
+  instructions: {
+    programId: string;
+    accounts: { pubkey: string; isSigner: boolean; isWritable: boolean }[];
+    /** base64 */
+    data: string;
+  }[];
+  lookupTables: string[];
+}
 
 export const MAX_TRANSACTION_BYTES = 1_232;
-/** What the instructions around a route need at most; 0x keeps its routes shorter by that. */
-export const OWN_BYTES = { swap: 260, fill: 491 };
+/** What `fillOrder` puts around a route at most; Jupiter keeps its route shorter by that. */
+export const FILL_BYTES = 491;
 
-export function routeInstructions(
-  quote: ZeroExQuote,
-  taker: PublicKey,
-): TransactionInstruction[] {
-  return quote.instructions.map(({ programId, accounts, data }) => {
+export function toRoute(quote: JupiterQuote, taker: PublicKey): OutsideRoute {
+  const instructions = quote.instructions.map(({ programId, accounts, data }) => {
     for (const { pubkey, isSigner } of accounts)
       if (isSigner && pubkey !== taker.toBase58())
         throw new Error("The route asks for the signature of a stranger.");
@@ -27,6 +39,7 @@ export function routeInstructions(
       data: Buffer.from(data, "base64"),
     });
   });
+  return { instructions, unitPrice: BigInt(quote.unitPrice) };
 }
 
 export async function loadLookupTables(

@@ -1,46 +1,136 @@
 # MoonSwap (MSW)
 
-A decentralized exchange for Solana with three ways to trade: **Spot** (terminal with candlestick
-charts, market, limit and stop orders), **Swap** (any token to any other) and **Leverage** (long and
-short up to 5×). Liquidity comes from the [0x](https://0x.org) aggregator and from MoonSwap's own
-pools. The trading fee is paid in SOL and comes back **at its full value in MSW** within the same
-transaction.
+A trading site for Solana that you can host at home. Market orders run through
+[Jupiter's free widget](https://developers.jup.ag/docs/tool-kits/plugin), which finds the best price
+across Solana's exchanges. There are no accounts: visitors connect a wallet such as Phantom, and
+the site never holds their keys. Your share of the fees arrives in your own wallet as SOL.
 
-> **Not audited.** Before a launch with real money you need an external audit and legal advice.
-> Leveraged trading can count as a financial instrument in the EU and require a licence (MiFID II,
-> in Germany BaFin), and MiCA applies to the token.
+> **Not audited.** The site works without MoonSwap's own on-chain program. Before you deploy that
+> program with real money you need an external audit. Get legal advice before you open the site to
+> others: operating a trading site and issuing a token can require a licence in the EU (MiCA, in
+> Germany BaFin).
 
-## Features
+## What works when
 
-| | |
-| --- | --- |
-| Spot | market, limit and stop orders with charts and order book |
-| Swap | token to token; takes the better of 0x and MoonSwap's pool |
-| Leverage | long and short up to 5×, take profit, stop loss, liquidation. Always in MoonSwap's own pools, because 0x offers neither loans nor leverage |
-| Fee | 0.30% per trade, always in SOL |
-| Refund | the whole trading fee in MSW: for all trades through 0x and in enabled markets |
-| Pools | `x · y = k`, modelled on Uniswap v2; anyone can list a token against SOL |
-| Lending | depositors fund leveraged positions and earn interest |
-| Staking | MSW stakers earn half of the protocol fees in SOL |
-| Wallets | Phantom, Solflare and every other Wallet Standard wallet. The app has no wallet of its own and never holds keys |
+| | From the start | After deploying the program |
+| --- | --- | --- |
+| Swap | any token, through Jupiter | |
+| Spot | charts, market orders, trade history, results | limit orders, stop orders for MSW |
+| Leverage | long and short on SOL, BTC and ETH up to 20x, with take profit and stop loss | |
+| Fees | to your wallet, as SOL | |
+| MSW | | token, MSW/SOL pool, staking, fees back in MSW |
+
+## Fees
+
+| Order | Trader pays | You receive |
+| --- | --- | --- |
+| Market, through Jupiter | 0.50% | 0.40% |
+| Leverage, at Jupiter Perps | 0.06% plus price impact and hourly borrow fee | nothing |
+| Limit, filled through Jupiter | 0.10% | 0.05%, the other half goes to MSW stakers |
+| Market for MSW, in its own pool | 0.40% | 0.075%; 0.25% goes to liquidity providers, 0.075% to stakers |
+| Limit and stop for MSW | 0.10% | shared in the same proportion as above |
+
+- **Why 0.50%?** Jupiter's widget accepts 0.50% to 2.55% and keeps a fifth of it. So 0.50% is the
+  least a trader can pay, and it leaves exactly 0.40%.
+- **Why are limit orders not in the widget?** It has none, and Jupiter's own limit orders do not
+  support fees for other sites. MoonSwap's program holds the order instead, and the keeper fills it
+  through Jupiter.
+- Jupiter picks the token its fee is taken in, preferably SOL. If that is a token without a fee
+  account, the swap goes through **without a fee for you**. SOL, USDC and USDT are set up by default.
+- **Leverage** runs entirely at [Jupiter Perps](https://developers.jup.ag/docs/perps), which offers no
+  documented share for other sites. Jupiter calls this API a work in progress, so it may change
+  without notice. An empty `PERPS_URL=` in `.env` hides the page.
+- The split with stakers is `stakerShareBps` (`npm run admin -- set stakerShareBps 0` turns it off).
+
+**Fees back in MSW** (needs the program). Limit orders and trades in the MSW pool pay the refund out
+at once. The server reads fees of the widget from the blockchain, and traders collect them under
+*Earn → Fee refunds*. The refund is the fee in SOL ÷ MSW price, using the higher of the current price
+and its 10-minute average. The program enforces a daily limit and never pays the same fee twice.
+
+## Host it on a Raspberry Pi
+
+Tested as containers on a PC; the images exist for the Pi's processor (arm64), too. You need Ubuntu
+Server 64-bit and about 0.1 SOL.
+
+**1. Install Docker** and a service that announces the name of the Pi in your home network:
+
+```bash
+sudo apt update && sudo apt install -y git avahi-daemon docker.io docker-buildx docker-compose-v2
+sudo usermod -aG docker $USER      # then log out and in again
+```
+
+**2. Get MoonSwap** and enter your settings:
+
+```bash
+git clone <address of this repository> moonswap && cd moonswap
+cp .env.example .env
+sed -i "s/^SITE_ADDRESS=.*/SITE_ADDRESS=$(hostname).local/" .env
+nano .env                          # FEE_WALLET = address of your own wallet
+docker compose build               # takes a few minutes
+```
+
+**3. Create the operator wallet.** The server needs a small wallet of its own to pay network fees and
+to receive your fees before it passes them on. **Never use your main wallet for this**: its key is
+stored in `secrets/operator.json` on the Pi.
+
+```bash
+docker compose run --rm tools npm run -s wallet
+```
+
+Send 0.1 SOL to the address it shows, and keep a copy of `secrets/operator.json` in a safe place.
+
+**4. Open the fee accounts** at Jupiter. This is a real transaction and costs about 0.01 SOL in
+deposits:
+
+```bash
+docker compose run --rm tools npm run -s referral -- --mainnet
+```
+
+**5. Start:**
+
+```bash
+docker compose up -d
+```
+
+**6. Trust the certificate** once on every device that uses the site, because wallets only work over
+HTTPS. Open `http://<hostname>.local/ca.crt` and install the file as a trusted root certificate:
+
+- Windows: open it → *Install certificate* → *Trusted Root Certification Authorities*
+- macOS: open it in Keychain Access → set to *Always trust*
+- iPhone: install the profile, then *Settings → General → About → Certificate Trust Settings*
+- Android: *Settings → Security → Install a certificate → CA certificate*
+- Firefox has its own list: *Settings → Certificates → Authorities → Import*
+
+Then open `https://<hostname>.local`.
+
+To try it from one computer without a certificate, open a tunnel instead with
+`ssh -L 8787:localhost:8787 <user>@<hostname>.local` and visit `http://localhost:8787`.
+
+**Good to know**
+
+- Logs: `docker compose logs -f`. Update: `git pull && docker compose up -d --build`.
+- The keeper looks for fees when it starts and then once an hour. Amounts below 0.02 SOL wait.
+  Everything but SOL is claimed and swapped to SOL in one transaction, directly to `FEE_WALLET`.
+- The public Solana server is slow and limits requests. Put the address of your own plan into
+  `RPC_URL`; visitors never see it.
+- The database in `data/` can be deleted: everything is read from the blockchain again.
+- Keep the site inside your home network until you have sorted out the legal side. For the internet
+  you need a domain that points to your connection and ports 80 and 443 forwarded to the Pi. Set the
+  domain as `SITE_ADDRESS`; the certificate then comes from Let's Encrypt and step 6 is not needed.
 
 ## Structure
 
+- `app` – web app (React); `app/src/lib/moonswap.ts` is the client of the program
+- `services/api.ts` – the server: web app, prices, history, refunds, and access to Solana
+- `services/keeper.ts` – executes orders and sends fees to their owner. **It has to run**, or no order
+  fills and no fee arrives
+- `services/referral.ts`, `services/collect.ts` – fee accounts at Jupiter and what happens to them
+- `services/tokens.json` – markets on the Spot page. Compare every address with the project's own
+  website before you add one
 - `programs/moonswap` – on-chain program (Rust, Anchor) and its tests
-- `app` – web app (React); `app/src/lib/moonswap.ts` is the TypeScript client
-- `services/api.ts` – reads all trades from the blockchain, serves price history and results, and
-  passes quote requests on to 0x so that the API key stays on the server. Without it there are no
-  charts and no liquidity from 0x, but trading in MoonSwap's pools still works
-- `services/keeper.ts` – executes orders, take profit, stop loss and liquidations, and passes
-  protocol fees on to stakers and treasury
-- `services/tokens.json` – tokens offered through 0x
-- `scripts` – setup, administration, demo markets, stand-in for 0x, end-to-end test
+- `scripts` – setup, administration, stand-in for Jupiter, end-to-end test
 
-**A keeper has to be running**, otherwise no limit order fills and no position is liquidated: a
-Solana program cannot act on its own. Anyone may run one and earns 0.0002 SOL per execution, plus
-1% of the position size for liquidations.
-
-## Run locally
+## Develop
 
 You need Rust, Node 22.13 or later, [Solana CLI 4.5](https://docs.anza.xyz/cli/install),
 `cargo install cargo-build-sbf --locked` and `cargo install anchor-cli --version 1.2.2 --locked`.
@@ -50,142 +140,79 @@ npm install
 npm run build:program
 npm run localnet                  # terminal 1: local blockchain with MoonSwap
 POOL_SOL=10000 npm run setup      # terminal 2: MSW, refund reserve, MSW/SOL pool, staking
-npm run mock-0x                   # terminal 2: stand-in for 0x, see below
-npm run demo                      # terminal 3: two demo tokens traded at random
+npm run mock-jupiter              # terminal 2: stand-in for Jupiter, trades two demo tokens
 
-export ZEROEX_URL=http://127.0.0.1:8788 GECKO_URL=http://127.0.0.1:8788/api/v2
-export TOKEN_LIST=deployments/mock-tokens.json
-npm run api                       # terminal 4, with the variables above
-npm run keeper                    # terminal 5, with the variables above
-VITE_RPC_URL=http://127.0.0.1:8899 VITE_API_URL=http://127.0.0.1:8787 npm run dev
+export JUPITER_URL=http://127.0.0.1:8788 GECKO_URL=http://127.0.0.1:8788/api/v2
+export WIDGET_URL=http://127.0.0.1:8788/plugin-v1.js TOKEN_LIST=deployments/mock-tokens.json
+export REFERRAL_MINTS=ORBIT FEE_WALLET=<any address>
+npm run referral                  # terminal 3, with the variables above
+npm run api                       # terminal 3
+npm run keeper                    # terminal 4, with the variables above
+npm run dev                       # terminal 5: http://localhost:5173
 ```
 
-On the local network the app has a button for test SOL. Phantom signs the transactions and the app
-sends them through its own connection. Phantom may show a warning because it does not know the
-local network.
-
-0x only works on mainnet. `mock-0x` answers in its format and trades the tokens ORBIT and NOVA in
-two local pools. Without the variables, API and keeper run without 0x.
-
-Tests:
+Jupiter only works on mainnet. The stand-in answers in the format of its API, but shows just a box in
+place of the widget. Jupiter's referral program is the real one, copied from mainnet.
 
 ```bash
-npm run build:program && npm run test:program   # program in a simulated Solana
-npm run test:client                             # calculations in the client
-npm run test:api                                # results of trades, answers of 0x
-npm run test:e2e                                # client, keeper, API and stand-in for 0x
+npm run test:program    # program in a simulated Solana
+npm run test:client     # calculations in the client
+npm run test:api        # results, reading swaps, format of Jupiter
+npm run test:e2e        # everything together; needs localnet and setup, but no other service
 ```
 
-## Launch on devnet or mainnet
+## Deploy the program
+
+Do this from a PC, not from the Pi, and on devnet first.
 
 ```bash
 npm run new-program-id      # once: your own program address. Keep the key
                             # target/deploy/moonswap-keypair.json safe!
+npm run build:program
 solana program deploy target/deploy/moonswap.so \
-  --program-id target/deploy/moonswap-keypair.json --url devnet
-RPC_URL=https://api.devnet.solana.com npm run setup
-VITE_RPC_URL=… VITE_API_URL=https://<your-api> npm run build    # result: app/dist
+  --program-id target/deploy/moonswap-keypair.json --url <network>
+RPC_URL=… FEE_WALLET=<your wallet> OPERATOR=<operator wallet of the Pi> npm run setup
 ```
 
-`setup` has to run with the wallet that deployed the program. On mainnet it requires
-`npm run setup -- --mainnet`, and so do `keeper` and `admin`. Environment variables:
+`setup` has to run with the wallet that deployed the program. On mainnet add `-- --mainnet`; `admin`
+wants that, too. Deploying takes a deposit of about 4.5 SOL, and the MSW pool needs SOL on top.
+Commit the new program address, bring it to the Pi, put the `LOOKUP_TABLE` that `setup` prints into
+`.env` and run `docker compose up -d --build`.
 
-- `setup`: `WALLET`, `TREASURY`, `MSW_SUPPLY` (1 billion), `MSW_REFUNDS` (600 million reserve),
-  `POOL_MSW` (10 million) and `POOL_SOL` (10), which set the starting price, `DAILY_REFUND_CAP`
-  (1 million), `MSW_METADATA_URI`
-- `api`: `RPC_URL`, `PORT` (8787), `DB`, `ZEROEX_API_KEY`, `APP_ORIGIN` (address of the app, e.g.
-  `https://moonswap.example`; other websites then cannot use up your 0x quota), `LOOKUP_TABLE`,
-  `TOKEN_LIST`, `TRUST_PROXY=1` behind a reverse proxy
-- `keeper`: `RPC_URL`, `WALLET` with some SOL, `ZEROEX_API_KEY`
+More settings for `setup`: `WALLET`, `MSW_SUPPLY` (1 billion), `MSW_REFUNDS` (600 million reserve),
+`POOL_MSW` (10 million) and `POOL_SOL` (10), which set the starting price, `DAILY_REFUND_CAP`
+(1 million), `MSW_METADATA_URI`. `npm run admin` lists all later changes.
 
-Serve the API through a reverse proxy with HTTPS. App, API and keeper query the RPC server every
-few seconds. Public servers throttle that, so production needs an RPC provider of your own.
+The keeper advances the amount of a limit order and gets it back in the same transaction. The SOL in
+the operator wallet therefore limits the size of the orders it can fill.
 
-**Liquidity from 0x** (mainnet only):
+## Rules of the program
 
-1. Create an API key in the [0x dashboard](https://dashboard.0x.org) and pass it to `api` and
-   `keeper` as `ZEROEX_API_KEY`. It must never get into the web app.
-2. `setup` prints the address of a lookup table and stores it in `deployments/`. If the API runs on
-   another machine, pass it as `LOOKUP_TABLE`. Without it, long routes do not fit into a
-   transaction.
-3. Check `services/tokens.json`: compare every address with the project's own website before launch.
-   Traders can use other tokens by entering the address.
-4. Give the keeper enough SOL: it advances the amount of every limit order it fills through 0x and
-   gets it back in the same transaction. The balance limits the size of the orders it can fill.
-
-The requests follow the [0x documentation](https://docs.0x.org/solana/guides/get-started) as of
-December 2026, but have only run against the stand-in so far. Start with small amounts and your own
-key before you open it to others. The app asks for v0 transactions, because web3.js 1.x cannot build
-the newer v1 ones; 0x says that large trades can get worse prices that way. Charts of these tokens come from GeckoTerminal's free API, about
-30 requests a minute.
-
-Enable markets (`npm run admin` lists all commands):
-
-```bash
-npm run admin -- market <mint> refund    # refunds in MSW
-npm run admin -- market <mint> margin    # refunds and margin trading
-```
-
-## Rules in detail
-
-**Fee.** In MoonSwap's pools 0.25% goes to liquidity providers and 0.05% to the protocol. For trades
-through 0x the whole 0.30% goes to the protocol, half of it to stakers. The fee comes off the SOL
-side of the trade; between two other tokens it is taken from the SOL balance. The program collects
-and refunds it, but the app adds it: anyone may trade through 0x without MoonSwap, and without a
-refund. The price from 0x already contains the fees of the exchanges it uses, which are not
-refunded.
-
-**Route.** Spot and Swap take whichever pays out more after fees, 0x or MoonSwap's pool. Pools without
-refunds are only used if 0x has no route.
-
-**Refund.** Fee in SOL ÷ MSW price, paid from a reserve only the program can move. The price is the
-higher of the current price and its 10-minute average, so briefly pushing the MSW price down gains
-nothing. Solana's network fee is not refunded. When the daily limit or the reserve is used up,
-trading continues without refunds. MSW has a fixed supply, so the reserve is finite.
-
-**Limit and stop orders.** The program holds the amount until the order fills; you can cancel at any
-time. Orders fill completely or not at all, never worse than the limit price (fee included). Stops
-react to the 60-second average rather than to single spikes. If the price falls below the limit
-price of a stop, the order stays open. For tokens without a MoonSwap pool there are limit orders but
-no stops; a keeper fills them as soon as a route through 0x offers the price. The owner gets what the
-route guarantees, and what it yields beyond that stays with the keeper.
-
-**Leverage.** Longs borrow SOL and buy the token, shorts borrow the token and sell it, both in the
-real pool. The loss is limited to the collateral of the position. At most 10% of the pool reserve
-can be borrowed per market and direction. Positions with less than 8% equity are liquidated,
-provided that the current price *and* the 60-second average are below that and at most 5% apart.
-Borrow rate: 5% a year plus up to 45% depending on utilization.
-
-**Staking.** Half of the protocol fee (`stakerShareBps`) goes to MSW stakers in SOL, the rest to
-the treasury. Collected fees are paid out evenly over seven days, so staking just for the moment of
-a payout earns nothing. There is no lock-up. While nobody stakes, rewards wait.
-
-**Results.** The profit shown for spot trades is measured against the average price paid on MoonSwap,
-including fees but without refunds.
+- **Pool.** `x · y = k`, modelled on Uniswap v2, always against SOL.
+- **Orders.** The program holds the amount until the order fills; you can cancel at any time. Orders
+  fill completely or not at all, never worse than the limit price (fee included). Stops exist for MSW
+  only and react to the 60-second average rather than to single spikes.
+- **Staking.** Collected fees are paid out evenly over seven days, so staking just for the moment of
+  a payout earns nothing. There is no lock-up.
+- **Results.** Profit is measured against the average price paid on this site, without refunds.
 
 ## Risks for operators
 
-- **Wash trading.** Trading back and forth gains a normal trader nothing: the refund at most
-  offsets the fee. Someone who owns most of a pool, however, gets the 0.25% LP fee back *and* the
-  refund; staking a large share of all MSW adds to that. Only enable pools with widely
-  distributed liquidity. For trades through 0x half of the fee goes to stakers, so whoever holds most
-  of the staked MSW gets part of it back on top of the refund. The daily limit caps the damage.
-- **Selling pressure.** Every refunded fee puts new MSW into circulation. In its own pools the
-  protocol only takes in a sixth of the fee and cannot buy back all refunded MSW with it.
-- **Dependence on 0x.** If 0x is down, changes its API or blocks your key, only MoonSwap's own
-  pools remain. The app simulates every transaction before the wallet signs it, and the trader's
-  minimum applies, but the instructions themselves come from 0x.
-- **Lenders carry losses.** If the price falls faster than positions can be liquidated, or
-  liquidity is withdrawn, the proceeds may not be enough. All markets share the same SOL lending
-  pool, so one bad market affects everyone. Only enable margin for deep, vetted pools: in thin
-  pools even the average can be manipulated.
-- **Admin.** Can change fees (at most 5% in total), the stakers' share, limits and enabled markets,
-  but cannot empty pools, lending pools, stakes or the refund reserve, nor block withdrawals.
-  Raising the maintenance margin can make open positions liquidatable, though.
-- **Upgrade authority.** Whoever holds it can replace the code and thus everything. Move it to a
+- **Operator wallet.** Whoever gets into the Pi can take its SOL and future widget fees, and can claim
+  refunds up to the daily limit. Only keep in it what the keeper needs. `npm run admin -- set
+  refundOperator <address>` replaces it for refunds.
+- **Dependence on Jupiter.** Widget, routes and fee accounts are Jupiter's. If it is down or changes
+  its rules, market orders stop, except for MSW. The widget's code comes straight from Jupiter's
+  server and runs inside the site.
+- **Leverage.** Most retail traders lose money with it. Offering it to the public counts as a regulated
+  service in the EU, even if someone else runs it. Hide the page unless you have cleared that.
+- **Refunds cost more than you earn.** With the program, traders get 0.50% back in MSW while you
+  receive 0.40% in SOL. Whoever trades with themselves effectively buys MSW from the reserve at the
+  market price, up to the daily limit. Every refund adds selling pressure, and the reserve is finite.
+- **Admin.** Can change fees (at most 5% in total), the stakers' share and limits, but cannot empty
+  the pool, stakes or the refund reserve, nor block withdrawals.
+- **Upgrade authority.** Whoever holds it can replace the program and thus everything. Move it to a
   multisig or give it up before launch, likewise the admin role (`npm run admin -- propose …`, then
-  `accept`) and the treasury.
-- **Tokens.** Token-2022 mints with transfer fee, transfer hook, permanent delegate and the like are
-  rejected. Anyone can create a token with any name, which is why the app always shows the start of
-  the mint address.
-- **Legal texts.** You still have to add an imprint, terms and a privacy policy.
+  `accept`).
+- **Legal texts.** You still have to add an imprint, terms and a privacy policy. Visitors' browsers
+  contact Jupiter directly.

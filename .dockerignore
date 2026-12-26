@@ -1,0 +1,10 @@
+.git
+node_modules
+target
+test-ledger
+app/dist
+secrets
+data
+deployments
+.env
+*.db*

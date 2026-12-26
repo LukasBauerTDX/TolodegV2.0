@@ -1,40 +1,49 @@
-// Executes limit and stop orders, take profits, stop losses and liquidations. Anyone can
-// run a keeper; it earns the prepaid tip and a liquidation bonus.
-//   RPC_URL=... WALLET=keeper.json ZEROEX_API_KEY=... npm run keeper
+// Executes limit and stop orders and sends all fees to their owner. Anyone can run a keeper;
+// it earns the prepaid tips.
+//   RPC_URL=... WALLET=operator.json npm run keeper
+//   FEE_WALLET         receives the fees of Jupiter's widget in SOL
+//   COLLECT_ABOVE_SOL  smaller amounts wait, default 0.02
 //
-// With a 0x key it also fills limit orders through 0x. That needs SOL in the wallet: the
-// value of an order is advanced and comes back within the same transaction.
+// Limit orders are filled through Jupiter. That needs SOL in the wallet: the value of an order
+// is advanced and comes back within the same transaction.
 import { NATIVE_MINT } from "@solana/spl-token";
-import type { PublicKey, TransactionInstruction } from "@solana/web3.js";
+import { PublicKey, type TransactionInstruction } from "@solana/web3.js";
 import { quoteExactIn, spotPrice } from "../app/src/lib/math.ts";
 import {
   MoonSwapClient,
   big,
   describeError,
-  feeBps,
   feeOf,
-  isTriggered,
+  limitFeeBps,
+  limitPrice,
   reservesOf,
-  viewPosition,
   type ConfigState,
   type Order,
+  type Pool,
   type Token,
 } from "../app/src/lib/moonswap.ts";
-import { loadLookupTables, routeInstructions } from "../app/src/lib/zeroex.ts";
+import { loadLookupTables, toRoute } from "../app/src/lib/jupiter.ts";
 import { connect, loadWallet, send, sendVersioned } from "../scripts/common.ts";
 import { deployment } from "../scripts/deployment.ts";
+import { Collector } from "./collect.ts";
+import * as external from "./external.ts";
 import { HttpError } from "./http.ts";
-import * as zeroex from "./zeroex.ts";
+import * as jupiter from "./jupiter.ts";
+import { findReferral } from "./referral.ts";
 
-const POLL_MS = 2_000;
-/** Protocol fees above this are sent to stakers and treasury, at most once an hour. */
-const COLLECT_ABOVE_LAMPORTS = 50_000_000n;
+/** Free RPC servers limit requests, so mainnet should not be asked more often. */
+const POLL_MS = Number(process.env.KEEPER_MS ?? 5_000);
+/** Fees of the MSW pool above this are sent to stakers and treasury. */
+const COLLECT_ABOVE_LAMPORTS = 20_000_000n;
+/** How often fees are looked at. */
 const COLLECT_MS = 3_600_000;
 /** After a failure (usually another keeper was faster) wait before trying again. */
 const RETRY_MS = 15_000;
-/** How often 0x is asked about the same order, and about how many orders per round. */
+/** How often Jupiter is asked about the same order, and about how many orders per round. */
 const QUOTE_MS = 15_000;
-const QUOTES_PER_ROUND = 3;
+const QUOTES_PER_ROUND = 1;
+/** Orders further away from the market price than this can wait. */
+const NEAR = 0.01;
 const QUOTE_SLIPPAGE = "30";
 /** Stays in the wallet when an order is advanced. */
 const RESERVE_LAMPORTS = 50_000_000n;
@@ -44,10 +53,11 @@ const wallet = loadWallet();
 const client = new MoonSwapClient(connection);
 const tokens = new Map<string, Token>();
 const retryAt = new Map<string, number>();
-const collectAt = new Map<string, number>();
+let collectPoolAt = 0;
+let collectWidgetAt = 0;
 const quoteAt = new Map<string, number>();
-const lookupTable =
-  process.env.LOOKUP_TABLE ?? deployment(await connection.getGenesisHash()).lookupTable;
+const genesis = await connection.getGenesisHash();
+const lookupTable = process.env.LOOKUP_TABLE || deployment(genesis).lookupTable;
 
 async function token(mint: PublicKey): Promise<Token> {
   const key = mint.toBase58();
@@ -75,87 +85,74 @@ async function attempt(
   }
 }
 
+/** Orders and fees of the program; nothing to do before it is deployed and set up. */
 async function run() {
-  const [config, pools, lendPools, orders, positions] = await Promise.all([
-    client.config(),
-    client.pools(),
-    client.lendPools(),
-    client.orders(),
-    client.positions(),
-  ]);
+  const config = await client.config();
   if (!config) return;
-  const msw = await token(config.mswMint);
-  // Pools and positions always exist together; orders can do without a pool.
-  const poolOf = (address: PublicKey) => pools.find((p) => p.address.equals(address))!;
-  /** The on-chain average as it will be once the next transaction updates it. */
-  const averageOf = (address: PublicKey) => {
-    const { state } = poolOf(address);
-    const spot = spotPrice(reservesOf(poolOf(address)));
-    const old = big(state.fastPrice[0]);
-    const elapsed = Math.floor(Date.now() / 1000) - state.lastUpdate.toNumber();
-    const weight = BigInt(Math.min(60, Math.max(0, elapsed)));
-    return old + ((spot - old) * weight) / 60n;
-  };
-
-  // Liquidations first: they protect the lenders.
-  for (const position of positions) {
-    const pool = poolOf(position.state.pool);
-    const borrowed = position.state.isLong ? NATIVE_MINT : pool.state.tokenMint;
-    const lend = lendPools.find((l) => l.state.mint.equals(borrowed))!;
-    const average = averageOf(pool.address);
-    const liquidate = viewPosition(position, pool, lend, config, average).isLiquidatable;
-    if (!liquidate && !isTriggered(position, average)) continue;
-    await attempt(liquidate ? "Liquidation" : "TP/SL", position.address, async () =>
-      client.closePosition(
-        wallet.publicKey,
-        position,
-        await token(pool.state.tokenMint),
-        0n,
-        config,
-        msw,
-      ),
-    );
+  const [pool, orders, msw] = await Promise.all([
+    client.pool(config.mswMint),
+    client.orders(),
+    token(config.mswMint),
+  ]);
+  if (pool) {
+    await collectPoolFees(pool, config);
+    await executeInPool(pool, orders, config, msw);
   }
-
-  for (const { address, state } of pools) {
-    const key = address.toBase58();
-    if (big(state.protocolFees) < COLLECT_ABOVE_LAMPORTS || (collectAt.get(key) ?? 0) > Date.now())
-      continue;
-    collectAt.set(key, Date.now() + COLLECT_MS);
-    await attempt("Fees of pool", address, () =>
-      client.collectProtocolFees(wallet.publicKey, state.tokenMint, config.params.treasury),
-    );
-  }
-
-  for (const order of orders) {
-    const { state } = order;
-    if (!state.pool) continue;
-    const pool = poolOf(state.pool);
-    const stop = big(state.stopPrice);
-    const average = averageOf(pool.address);
-    if (stop > 0n && (state.isBuy ? average < stop : average > stop)) continue;
-    const quote = quoteExactIn(state.isBuy, big(state.amountIn), reservesOf(pool), feeBps(config));
-    const output = quote && (state.isBuy ? quote.token : quote.sol);
-    if (!output || output < big(state.minAmountOut)) continue;
-    await attempt("Order", order.address, async () =>
-      client.executeOrder(
-        wallet.publicKey,
-        order,
-        await token(pool.state.tokenMint),
-        config,
-        msw,
-      ),
-    );
-  }
-
-  if (zeroex.isEnabled) await fillThroughZeroEx(orders, config, msw);
+  if (jupiter.isEnabledOn(genesis)) await fillThroughJupiter(orders, config, msw);
 }
 
-/** Asks 0x for limit orders, the longest waiting first. */
-async function fillThroughZeroEx(orders: Order[], config: ConfigState, msw: Token) {
+async function collectPoolFees({ address, state }: Pool, config: ConfigState) {
+  const fees = big(state.protocolFees);
+  if (fees < COLLECT_ABOVE_LAMPORTS || collectPoolAt > Date.now()) return;
+  collectPoolAt = Date.now() + COLLECT_MS;
+  const spare = BigInt(await connection.getBalance(wallet.publicKey)) - RESERVE_LAMPORTS;
+  if (spare <= 0n) return console.warn("Not enough SOL to collect the fees of the pool");
+  await attempt("Fees of pool", address, () =>
+    client.collectProtocolFees(wallet.publicKey, state.tokenMint, fees < spare ? fees : spare, config),
+  );
+}
+
+/** Limit and stop orders for MSW. */
+async function executeInPool(pool: Pool, orders: Order[], config: ConfigState, msw: Token) {
+  const spot = spotPrice(reservesOf(pool));
+  const old = big(pool.state.fastPrice[0]);
+  const elapsed = Math.floor(Date.now() / 1000) - pool.state.lastUpdate.toNumber();
+  const weight = BigInt(Math.min(60, Math.max(0, elapsed)));
+  /** The on-chain average as it will be once the next transaction updates it. */
+  const average = old + ((spot - old) * weight) / 60n;
+  for (const order of orders) {
+    const { state } = order;
+    if (!state.pool?.equals(pool.address)) continue;
+    const stop = big(state.stopPrice);
+    if (stop > 0n && (state.isBuy ? average < stop : average > stop)) continue;
+    const quote = quoteExactIn(state.isBuy, big(state.amountIn), reservesOf(pool), limitFeeBps(config));
+    const output = quote && (state.isBuy ? quote.token : quote.sol);
+    if (!output || output < big(state.minAmountOut)) continue;
+    await attempt("Order", order.address, () =>
+      client.executeOrder(wallet.publicKey, order, msw, config, msw),
+    );
+  }
+}
+
+/** Asks Jupiter for limit orders near the market price, the longest waiting first. */
+async function fillThroughJupiter(orders: Order[], config: ConfigState, msw: Token) {
+  const bps = limitFeeBps(config);
   const lastAsked = (o: Order) => quoteAt.get(o.address.toBase58()) ?? 0;
-  const due = orders
-    .filter((o) => o.state.stopPrice.isZero() && lastAsked(o) + QUOTE_MS < Date.now())
+  // Orders for the pool of MSW are none of Jupiter's business.
+  const open = orders.filter((o) => o.state.stopPrice.isZero() && !o.state.pool);
+  if (open.length === 0) return;
+  // One request tells the prices of all tokens; only what is close is worth another one.
+  const prices = await jupiter.pricesInSol([
+    ...new Set(open.map((o) => o.state.tokenMint.toBase58())),
+  ]);
+  const isClose = (o: Order) => {
+    const market = prices[o.state.tokenMint.toBase58()];
+    if (!market) return true;
+    const distance = Number(limitPrice(o)) / 2 ** 64 / market - 1;
+    return o.state.isBuy ? distance > -NEAR : distance < NEAR;
+  };
+  const due = open
+    .filter((o) => lastAsked(o) + QUOTE_MS < Date.now() && isClose(o))
     .sort((a, b) => lastAsked(a) - lastAsked(b))
     .slice(0, QUOTES_PER_ROUND);
   for (const order of due) {
@@ -164,17 +161,16 @@ async function fillThroughZeroEx(orders: Order[], config: ConfigState, msw: Toke
     const [amountIn, minimum] = [big(state.amountIn), big(state.minAmountOut)];
     const [sol, mint] = [NATIVE_MINT.toBase58(), state.tokenMint.toBase58()];
     try {
-      const quote = await zeroex.quote({
+      const quote = await jupiter.quote({
         sell: state.isBuy ? sol : mint,
         buy: state.isBuy ? mint : sol,
-        amount: String(state.isBuy ? amountIn - feeOf(amountIn, config) : amountIn),
+        amount: String(state.isBuy ? amountIn - feeOf(amountIn, bps) : amountIn),
         taker: wallet.publicKey.toBase58(),
         slippage: QUOTE_SLIPPAGE,
-        use: "fill",
       });
       // Deliver only what the route guarantees, so that a fill never costs the keeper.
       const guaranteed = BigInt(quote.minAmountOut);
-      const output = state.isBuy ? guaranteed : guaranteed - feeOf(guaranteed, config);
+      const output = state.isBuy ? guaranteed : guaranteed - feeOf(guaranteed, bps);
       if (output < minimum) continue;
       const needed = state.isBuy ? amountIn : guaranteed;
       const balance = BigInt(await connection.getBalance(wallet.publicKey));
@@ -183,7 +179,7 @@ async function fillThroughZeroEx(orders: Order[], config: ConfigState, msw: Toke
         continue;
       }
       await attempt(
-        "Order through 0x",
+        "Order through Jupiter",
         order.address,
         async () =>
           client.fillOrder(
@@ -191,23 +187,42 @@ async function fillThroughZeroEx(orders: Order[], config: ConfigState, msw: Toke
             order,
             await token(state.tokenMint),
             output,
-            routeInstructions(quote, wallet.publicKey),
+            toRoute(quote, wallet.publicKey),
             config,
             msw,
           ),
         [...quote.lookupTables, ...(lookupTable ? [lookupTable] : [])],
       );
     } catch (error) {
-      // Tokens 0x does not know are nothing special here.
-      if (!(error instanceof HttpError && error.status === 404)) console.warn(`0x: ${String(error)}`);
+      // Tokens Jupiter does not know are nothing special here.
+      if (!(error instanceof HttpError && error.status === 404)) console.warn(`Jupiter: ${String(error)}`);
     }
   }
 }
 
+/** Sends the fees of Jupiter's widget to FEE_WALLET. */
+async function createCollector() {
+  const target = process.env.FEE_WALLET;
+  const referral = jupiter.isEnabledOn(genesis)
+    ? await findReferral(connection, wallet.publicKey)
+    : null;
+  if (!target || !referral) {
+    console.warn("Fees of Jupiter's widget are not collected: that needs FEE_WALLET and npm run referral");
+    return null;
+  }
+  const listed = await client.tokens(external.tokens().map((t) => new PublicKey(t.mint)));
+  return new Collector(connection, wallet, referral, new PublicKey(target), listed);
+}
+
+const collector = await createCollector();
 console.log(`Keeper ${wallet.publicKey.toBase58()} is running`);
 for (;;) {
   try {
     await run();
+    if (collector && collectWidgetAt < Date.now()) {
+      collectWidgetAt = Date.now() + COLLECT_MS;
+      await collector.run();
+    }
   } catch (error) {
     console.error("Round failed:", String(error));
   }

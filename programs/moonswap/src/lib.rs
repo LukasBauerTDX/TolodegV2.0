@@ -1,5 +1,5 @@
-//! MoonSwap: spot, limit orders and margin trading on constant-product TOKEN/SOL pools.
-//! Trading fees are paid in SOL and refunded in MSW.
+//! MoonSwap: refunds trading fees, which are paid in SOL, in its own token MSW. Trades use
+//! liquidity from outside or constant-product TOKEN/SOL pools of the program itself.
 
 pub mod constants;
 pub mod errors;
@@ -41,12 +41,12 @@ pub mod moonswap {
         instructions::set_reference_pool(ctx)
     }
 
-    pub fn set_pool_features(ctx: Context<AdminPool>, refunds: bool, margin: bool) -> Result<()> {
-        instructions::set_pool_features(ctx, refunds, margin)
+    pub fn set_pool_features(ctx: Context<AdminPool>, refunds: bool) -> Result<()> {
+        instructions::set_pool_features(ctx, refunds)
     }
 
-    pub fn collect_protocol_fees(ctx: Context<CollectProtocolFees>) -> Result<()> {
-        instructions::collect_protocol_fees(ctx)
+    pub fn collect_protocol_fees(ctx: Context<CollectProtocolFees>, max_amount: u64) -> Result<()> {
+        instructions::collect_protocol_fees(ctx, max_amount)
     }
 
     pub fn create_stake_pool(ctx: Context<CreateStakePool>) -> Result<()> {
@@ -102,10 +102,6 @@ pub mod moonswap {
         instructions::swap_exact_out(ctx, is_buy, amount_out, max_amount_in)
     }
 
-    pub fn swap_two_hop(ctx: Context<TwoHop>, amount_in: u64, min_amount_out: u64) -> Result<()> {
-        instructions::swap_two_hop(ctx, amount_in, min_amount_out)
-    }
-
     pub fn place_order(
         ctx: Context<PlaceOrder>,
         id: u64,
@@ -129,35 +125,7 @@ pub mod moonswap {
         instructions::fill_order(ctx, amount_out)
     }
 
-    pub fn pay_fee(ctx: Context<PayFee>, lamports: u64) -> Result<()> {
-        instructions::pay_fee(ctx, lamports)
-    }
-
-    pub fn create_lend_pool(ctx: Context<CreateLendPool>) -> Result<()> {
-        instructions::create_lend_pool(ctx)
-    }
-
-    pub fn lend(ctx: Context<Lend>, amount: u64) -> Result<()> {
-        instructions::lend(ctx, amount)
-    }
-
-    pub fn withdraw(ctx: Context<Lend>, shares: u64) -> Result<()> {
-        instructions::withdraw(ctx, shares)
-    }
-
-    pub fn open_position(ctx: Context<OpenPosition>, params: OpenParams) -> Result<()> {
-        instructions::open_position(ctx, params)
-    }
-
-    pub fn set_triggers(
-        ctx: Context<SetTriggers>,
-        take_profit: u128,
-        stop_loss: u128,
-    ) -> Result<()> {
-        instructions::set_triggers(ctx, take_profit, stop_loss)
-    }
-
-    pub fn close_position(ctx: Context<ClosePosition>, min_payout: u64) -> Result<()> {
-        instructions::close_position(ctx, min_payout)
+    pub fn claim_refund(ctx: Context<ClaimRefund>, total_fee: u64) -> Result<()> {
+        instructions::claim_refund(ctx, total_fee)
     }
 }

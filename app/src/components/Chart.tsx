@@ -14,7 +14,6 @@ import {
   INTERVALS,
   fetchCandles,
   fetchExternalCandles,
-  hasHistory,
   type Candle,
   type Interval,
 } from "../lib/api.ts";
@@ -30,7 +29,7 @@ const localTime = (seconds: number) =>
   (seconds - new Date(seconds * 1_000).getTimezoneOffset() * 60) as UTCTimestamp;
 
 export interface Marker {
-  /** SOL per token. */
+  /** In the currency of the chart, per token. */
   price: number;
   label: string;
 }
@@ -39,12 +38,17 @@ const OPTIONS = Object.fromEntries(Object.keys(INTERVALS).map((k) => [k, k])) as
   Interval,
   string
 >;
-
-/** GeckoTerminal, the source for markets without a pool, has nothing shorter than a minute. */
+/** GeckoTerminal, the source for markets without a pool, has nothing below a minute. */
 const { "15s": _, ...rest } = OPTIONS;
 const EXTERNAL_OPTIONS = rest as typeof OPTIONS;
 
-export function Chart({ market, markers }: { market: Market; markers: Marker[] }) {
+export function Chart(props: {
+  market: Market;
+  markers: Marker[];
+  /** Only markets without a pool have prices in USD. */
+  quote?: "SOL" | "USD";
+}) {
+  const { market, markers, quote = "SOL" } = props;
   const { symbol, decimals } = market.token;
   const isExternal = !market.pool;
   const pool = (market.pool?.address ?? market.token.mint).toBase58();
@@ -58,8 +62,10 @@ export function Chart({ market, markers }: { market: Market; markers: Marker[] }
   }>(null);
 
   const load = useCallback(async () => {
-    const scale = 10 ** (decimals - 9);
-    const candles = await (isExternal ? fetchExternalCandles : fetchCandles)(pool, interval);
+    const scale = quote === "USD" ? 1 : 10 ** (decimals - 9);
+    const candles = await (isExternal
+      ? fetchExternalCandles(pool, interval, quote)
+      : fetchCandles(pool, interval));
     return candles.map((c) => ({
       ...c,
       open: c.open * scale,
@@ -68,7 +74,7 @@ export function Chart({ market, markers }: { market: Market; markers: Marker[] }
       close: c.close * scale,
       volume: isExternal ? c.volume : c.volume / 1e9,
     }));
-  }, [pool, isExternal, interval, decimals]);
+  }, [pool, isExternal, interval, decimals, quote]);
   const { data, failed } = useRemote(load, isExternal ? 20_000 : 3_000);
   const candles = useRef<Candle[]>([]);
   candles.current = data ?? [];
@@ -170,18 +176,24 @@ export function Chart({ market, markers }: { market: Market; markers: Marker[] }
 
   const candle = candles.current[hovered ?? -1] ?? candles.current.at(-1);
   const change = candle ? candle.close / candle.open - 1 : 0;
-  const message = !hasHistory
-    ? "No price history: this site has no API configured (VITE_API_URL)."
-    : failed && !data
+  const message =
+    failed && !data
       ? "Price history is unavailable right now. Trading still works."
       : data?.length === 0
         ? "No trades in this market yet."
-        : null;
+        : data
+          ? null
+          : "Loading price history…";
 
   return (
-    <section className="panel chart" aria-label={`Price chart ${symbol}/SOL`}>
+    <section className="panel chart" aria-label={`Price chart ${symbol}/${quote}`}>
       <div className="chart-head">
-        <Choice label="Interval" options={isExternal ? EXTERNAL_OPTIONS : OPTIONS} value={interval} onChange={setInterval} />
+        <Choice
+          label="Interval"
+          options={isExternal ? EXTERNAL_OPTIONS : OPTIONS}
+          value={interval}
+          onChange={setInterval}
+        />
         {candle && (
           <p className="ohlc">
             {(

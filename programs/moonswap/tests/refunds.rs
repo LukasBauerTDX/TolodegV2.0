@@ -59,53 +59,10 @@ fn trading_msw_itself_is_refunded_at_the_old_price() {
 }
 
 #[test]
-fn token_to_token_goes_through_sol() {
-    let mut env = Env::new();
-    let (token, other) = (env.listed_token(), env.listed_token());
-    let (msw, user) = (env.msw, env.trader(0));
-    env.mint_to(&token, &user.pubkey(), 1_000 * UNIT);
-    env.create_ata(&user.pubkey(), &other);
-    let out = pool_pda(&other);
-    let order = |env: &Env, min_amount_out| {
-        let accounts = moonswap::accounts::TwoHop {
-            user: user.pubkey(),
-            config: config_pda(),
-            market: env.market(&token),
-            pool_out: out,
-            token_mint: other,
-            vault_token: vault_pda(&out, &other),
-            vault_sol: vault_pda(&out, &WSOL_MINT),
-            user_in: env.ata(&user.pubkey(), &token),
-            user_out: env.ata(&user.pubkey(), &other),
-            refunds: env.refunds(&user.pubkey()),
-            token_program: anchor_spl::token::ID,
-            token_2022_program: anchor_spl::token_2022::ID,
-        };
-        let data = moonswap::instruction::SwapTwoHop {
-            amount_in: 1_000 * UNIT,
-            min_amount_out,
-        };
-        ix(accounts, data)
-    };
-    let greedy = order(&env, 1_000 * UNIT);
-    assert_err(env.send(&[greedy], &user), "SlippageExceeded");
-    let reference = env.pool(&msw);
-    let fair = order(&env, 970 * UNIT);
-    let meta = env.send(&[fair], &user).unwrap();
-    println!("two hops: {} CU", meta.compute_units_consumed);
-    env.assert_solvent(&token);
-    env.assert_solvent(&other);
-    // Both hops charge about 0.03 SOL.
-    let refund = msw_of(&env, &user);
-    let expected = in_msw(&reference, 59_300_000);
-    assert!(refund.abs_diff(expected) < expected / 100, "{refund}");
-}
-
-#[test]
 fn only_vetted_pools_refund() {
     let mut env = Env::new();
     let token = env.listed_token();
-    env.set_features(&token, false, false).unwrap();
+    env.set_features(&token, false).unwrap();
     let user = env.trader(SOL);
     env.buy(&user, &token, SOL).unwrap();
     assert_eq!(msw_of(&env, &user), 0);
@@ -139,7 +96,7 @@ fn empty_vault_does_not_block_trading() {
     env.add_liquidity(&admin, &msw, 1_000_000 * MSW_UNIT, 1_000 * SOL)
         .unwrap();
     env.set_reference_pool(&msw).unwrap();
-    env.set_features(&msw, true, false).unwrap();
+    env.set_features(&msw, true).unwrap();
     let user = env.trader(SOL);
     env.buy(&user, &msw, SOL).unwrap();
     assert_eq!(env.config().refunded_total, 0);
@@ -181,4 +138,56 @@ fn round_trips_do_not_pay() {
         after as i64 - SOL as i64
     );
     assert!(after < SOL);
+}
+
+/// Env in which the returned key confirms fees paid through Jupiter's widget.
+fn with_operator() -> (Env, Keypair) {
+    let mut env = Env::new();
+    let (admin, operator) = (env.admin.insecure_clone(), Keypair::new());
+    let mut params = env.config().params;
+    params.refund_operator = operator.pubkey();
+    env.update_config(&admin, params).unwrap();
+    (env, operator)
+}
+
+#[test]
+fn widget_fees_are_refunded_once() {
+    let (mut env, operator) = with_operator();
+    let user = env.trader(0);
+    let meta = env.claim_refund(&user, &operator, 30_000_000).unwrap();
+    println!("claim: {} CU", meta.compute_units_consumed);
+    assert_refund(msw_of(&env, &user), 30 * MSW_UNIT);
+    // The same total, or an older one, pays nothing.
+    for total in [30_000_000, 20_000_000] {
+        assert_err(env.claim_refund(&user, &operator, total), "NothingToRefund");
+    }
+    env.claim_refund(&user, &operator, 40_000_000).unwrap();
+    assert_refund(msw_of(&env, &user), 40 * MSW_UNIT);
+}
+
+#[test]
+fn only_the_operator_confirms_fees() {
+    let (mut env, _) = with_operator();
+    let (user, mallory) = (env.trader(0), Keypair::new());
+    assert_err(env.claim_refund(&user, &mallory, SOL), "Unauthorized");
+    assert_err(env.claim_refund(&user, &user, SOL), "Unauthorized");
+}
+
+#[test]
+fn what_the_daily_cap_leaves_open_can_be_claimed_later() {
+    let (mut env, operator) = with_operator();
+    let admin = env.admin.insecure_clone();
+    let mut params = env.config().params;
+    params.daily_refund_cap = 10 * MSW_UNIT;
+    env.update_config(&admin, params).unwrap();
+    let user = env.trader(0);
+    env.claim_refund(&user, &operator, 25_000_000).unwrap();
+    assert_eq!(msw_of(&env, &user), 10 * MSW_UNIT);
+    let claim = env.claim_refund(&user, &operator, 25_000_000);
+    assert_err(claim, "NothingToRefund");
+    for expected in [20, 25] {
+        env.advance(SECONDS_PER_DAY);
+        env.claim_refund(&user, &operator, 25_000_000).unwrap();
+        assert_refund(msw_of(&env, &user), expected * MSW_UNIT);
+    }
 }

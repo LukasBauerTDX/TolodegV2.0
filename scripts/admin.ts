@@ -7,22 +7,19 @@ import {
   MoonSwapClient,
   REWARD_VAULT,
   big,
-  lendPoolAddress,
   poolAddress,
   remainingToday,
 } from "../app/src/lib/moonswap.ts";
 import { connect, loadWallet, send } from "./common.ts";
 
 const USAGE = `npm run admin -- <command>
-  show                             Show configuration and markets
-  market <mint> refund|margin|off  Enable a market for refunds only, for refunds and margin
-                                   trading, or for neither
-  collect <mint>                   Send protocol fees (SOL) to stakers and treasury
-  propose <address>                Hand over admin rights (step 1, old admin)
-  accept                           Take over admin rights (step 2, new admin)
-  set <parameter> <value>          lpFeeBps, protocolFeeBps, stakerShareBps, refundBps,
-                                   dailyRefundCap (MSW base units), priceWindowSecs,
-                                   maxLeverage, maintenanceMarginBps, treasury`;
+  show                     Show configuration and pools
+  refunds <mint> on|off    Whether trades in a pool are refunded in MSW
+  propose <address>        Hand over admin rights (step 1, old admin)
+  accept                   Take over admin rights (step 2, new admin)
+  set <parameter> <value>  lpFeeBps, protocolFeeBps, limitFeeBps, stakerShareBps, refundBps,
+                           dailyRefundCap (MSW base units), priceWindowSecs,
+                           treasury (address), refundOperator (address)`;
 
 const [command, ...args] = process.argv.slice(2).filter((a) => a !== "--mainnet");
 const key = (i: number) => {
@@ -51,6 +48,7 @@ switch (command) {
       msw: config.mswMint.toBase58(),
       ...params,
       treasury: params.treasury.toBase58(),
+      refundOperator: params.refundOperator.toBase58(),
       dailyRefundCap: `${msw(big(params.dailyRefundCap))} MSW`,
       remainingToday: `${msw(remainingToday(config))} MSW`,
       refundedTotal: `${msw(big(config.refundedTotal))} MSW`,
@@ -65,43 +63,29 @@ switch (command) {
         sol: formatAmount(big(state.reserveSol), 9),
         protocolFeesSol: formatAmount(big(state.protocolFees), 9),
         refunds: state.refundsEnabled,
-        margin: state.marginEnabled,
       });
     }
     break;
   }
-  case "market": {
-    const mint = key(0);
+  case "refunds": {
     const mode = args[1];
-    if (mode !== "refund" && mode !== "margin" && mode !== "off") throw new Error(USAGE);
+    if (mode !== "on" && mode !== "off") throw new Error(USAGE);
     const admin = loadWallet();
-    const ixs = [
-      await methods
-        .setPoolFeatures(mode !== "off", mode === "margin")
-        .accountsStrict({ admin: admin.publicKey, config: CONFIG, pool: poolAddress(mint) })
-        .instruction(),
-    ];
-    // Shorts borrow the token itself, so it needs a lending pool.
-    if (mode === "margin" && !(await connection.getAccountInfo(lendPoolAddress(mint)))) {
-      const [token] = await client.tokens([mint]);
-      ixs.push(...(await client.createLendPool(admin.publicKey, token!)));
-    }
-    console.log(await send(connection, admin, ixs));
-    break;
-  }
-  case "collect": {
-    const payer = loadWallet();
-    const ixs = await client.collectProtocolFees(payer.publicKey, key(0), config.params.treasury);
-    console.log(await send(connection, payer, ixs));
+    const ix = await methods
+      .setPoolFeatures(mode === "on")
+      .accountsStrict({ admin: admin.publicKey, config: CONFIG, pool: poolAddress(key(0)) })
+      .instruction();
+    console.log(await send(connection, admin, [ix]));
     break;
   }
   case "set": {
     const [name, value] = args;
     const params = config.params;
     if (!name || !value || !(name in params)) throw new Error(USAGE);
-    if (name !== "treasury" && !/^\d+$/.test(value)) throw new Error(`Invalid value: ${value}`);
+    const isAddress = name === "treasury" || name === "refundOperator";
+    if (!isAddress && !/^\d+$/.test(value)) throw new Error(`Invalid value: ${value}`);
     const parsed =
-      name === "treasury"
+      isAddress
         ? new PublicKey(value)
         : name === "dailyRefundCap"
           ? new BN(value)

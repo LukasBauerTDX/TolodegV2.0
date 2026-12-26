@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { ExternalStats, MarketStats } from "../lib/api.ts";
 import { compact, formatPrice, percent, usd } from "../lib/format.ts";
 import { priceToNumber, spotPrice } from "../lib/math.ts";
-import { describeError, reservesOf, type Token } from "../lib/moonswap.ts";
+import { reservesOf, type Token } from "../lib/moonswap.ts";
 import type { Market } from "../lib/useMoonSwap.ts";
 
 /** A quiet monogram: loading logos from unknown servers would reveal who trades what. */
@@ -15,10 +15,7 @@ export function TokenIcon({ token }: { token: Token }) {
     </span>
   );
 }
-const short = (token: Token) => {
-  const mint = token.mint.toBase58();
-  return `${mint.slice(0, 4)}…${mint.slice(-4)}`;
-};
+const short = (mint: string) => `${mint.slice(0, 4)}…${mint.slice(-4)}`;
 const Chevron = () => (
   <svg className="chevron" viewBox="0 0 10 6" width={10} height={6} aria-hidden>
     <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth={1.5} />
@@ -91,85 +88,6 @@ const matches = (token: Token, search: string) =>
   [token.symbol, token.name].some((s) => s.toLowerCase().includes(search.toLowerCase())) ||
   token.mint.toBase58() === search;
 
-export function TokenPicker(props: {
-  label: string;
-  tokens: Token[];
-  value: Token;
-  onChange: (mint: string) => void;
-  /** Offers tokens that are not in the list. */
-  onAdd?: (address: string) => Promise<Token>;
-}) {
-  const { tokens, value, onChange, onAdd } = props;
-  const [problem, setProblem] = useState("");
-  const add = async (address: string, close: () => void) => {
-    setProblem("");
-    try {
-      const token = await onAdd!(address);
-      onChange(token.mint.toBase58());
-      close();
-    } catch (error) {
-      setProblem(describeError(error));
-    }
-  };
-  return (
-    <PickerDialog
-      label={props.label}
-      title="Select token"
-      button={
-        <>
-          <TokenIcon token={value} />
-          {value.symbol}
-        </>
-      }
-    >
-      {(search, close) => {
-        const found = tokens.filter((t) => matches(t, search));
-        const isAddress = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(search);
-        return (
-          <>
-            <ul className="options">
-              {found.map((t) => (
-                <li key={t.mint.toBase58()}>
-                  <button
-                    type="button"
-                    aria-pressed={t === value}
-                    onClick={() => {
-                      onChange(t.mint.toBase58());
-                      close();
-                    }}
-                  >
-                    <TokenIcon token={t} />
-                    <span>
-                      <strong>{t.symbol}</strong>
-                      <small>{t.name}</small>
-                    </span>
-                    <code>{short(t)}</code>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {found.length === 0 && isAddress && onAdd && (
-              <div className="add">
-                <p>
-                  This token is not on the list. Anyone can create a token with any name, so make
-                  sure that the address is right.
-                </p>
-                <button type="button" className="ghost" onClick={() => void add(search, close)}>
-                  Use this token
-                </button>
-                {problem && <p className="notice error">{problem}</p>}
-              </div>
-            )}
-            {found.length === 0 && !(isAddress && onAdd) && (
-              <p className="empty">Nothing found{onAdd && ". Paste an address to use any token"}.</p>
-            )}
-          </>
-        );
-      }}
-    </PickerDialog>
-  );
-}
-
 export interface MarketNumbers {
   /** SOL per token. */
   price: number | null;
@@ -239,7 +157,7 @@ export function MarketPicker(props: {
               {value.token.symbol}
               <span className="muted">/SOL</span>
             </strong>
-            <small title={value.token.mint.toBase58()}>{short(value.token)}</small>
+            <small title={value.token.mint.toBase58()}>{short(value.token.mint.toBase58())}</small>
           </span>
         </>
       }
@@ -273,7 +191,7 @@ export function MarketPicker(props: {
                         <TokenIcon token={market.token} />
                         <span>
                           <strong>{market.token.symbol}/SOL</strong>
-                          <small>{market.pool ? "MoonSwap pool" : "0x"}</small>
+                          <small>{market.pool ? "MoonSwap pool" : "Jupiter"}</small>
                         </span>
                       </button>
                     </td>

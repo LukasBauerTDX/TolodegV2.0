@@ -1,13 +1,9 @@
-// Shared by demo, 0x mock and end-to-end test: listed tokens with pool and lending pools.
+// Tokens with pools for the mock of Jupiter; the app itself only knows the pool of MSW.
 import type { Connection, Keypair } from "@solana/web3.js";
 import { quoteExactIn } from "../app/src/lib/math.ts";
 import {
-  CONFIG,
-  SOL,
   describeError,
   feeBps,
-  lendPoolAddress,
-  poolAddress,
   reservesOf,
   type MoonSwapClient,
   type Token,
@@ -32,8 +28,6 @@ export async function listToken(
   client: MoonSwapClient,
   admin: Keypair,
   { name, symbol, poolTokens, poolSol }: Listing,
-  /** Refunds and margin trading. */
-  isVetted = true,
 ): Promise<Token> {
   const me = admin.publicKey;
   const supply = poolTokens * 10n * UNIT;
@@ -45,20 +39,9 @@ export async function listToken(
     supply,
   });
   const token = (await client.tokens([mint]))[0]!;
-  await send(connection, admin, [
-    ...(await client.createPool(me, token)),
-    ...(await client.createLendPool(me, token)),
-    await client.program.methods
-      .setPoolFeatures(isVetted, isVetted)
-      .accountsStrict({ admin: me, config: CONFIG, pool: poolAddress(mint) })
-      .instruction(),
-  ]);
+  await send(connection, admin, await client.createPool(me, token));
   const deposit = [poolTokens * UNIT, poolSol * ONE_SOL] as const;
   await send(connection, admin, await client.addLiquidity(me, token, ...deposit, null, 0n));
-  await send(connection, admin, await client.lend(me, token, (poolTokens * UNIT) / 4n));
-  if (!(await connection.getAccountInfo(lendPoolAddress(SOL.mint))))
-    await send(connection, admin, await client.createLendPool(me, SOL));
-  await send(connection, admin, await client.lend(me, SOL, (poolSol * ONE_SOL) / 4n));
   return token;
 }
 
@@ -74,7 +57,6 @@ export async function ensureListed(
   client: MoonSwapClient,
   admin: Keypair,
   listings: Listing[],
-  isVetted = true,
 ): Promise<Market[]> {
   if (!(await client.config())) throw new Error("Run npm run setup first");
   const known = await client.tokens((await client.pools()).map((p) => p.state.tokenMint));
@@ -82,7 +64,7 @@ export async function ensureListed(
   for (const listing of listings) {
     const token =
       known.find((t) => t.symbol === listing.symbol) ??
-      (await listToken(connection, client, admin, listing, isVetted));
+      (await listToken(connection, client, admin, listing));
     console.log(`${token.symbol}/SOL ${token.mint.toBase58()}`);
     markets.push({ token, start: Number(listing.poolSol) / Number(listing.poolTokens) });
   }

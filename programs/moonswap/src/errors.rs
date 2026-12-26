@@ -24,16 +24,12 @@ pub enum MoonSwapError {
     InvalidConfig,
     #[msg("The reference pool must be the MSW/SOL pool")]
     InvalidReferencePool,
-    #[msg("Margin trading is not enabled for this pool")]
-    MarginDisabled,
-    #[msg("Leverage is too high")]
-    LeverageTooHigh,
-    #[msg("The margin limit of this pool is reached")]
-    OpenInterestExceeded,
     #[msg("Price is too far from its recent average, try again shortly")]
     PriceDeviation,
     #[msg("Stop orders need a pool that provides the price")]
     StopNeedsPool,
-    #[msg("Neither liquidation nor stop/take-profit price is reached")]
+    #[msg("The stop price is not reached")]
     TriggerNotReached,
+    #[msg("Nothing to refund right now")]
+    NothingToRefund,
 }

@@ -1,20 +1,23 @@
-// Prices and charts of tokens that are traded through 0x. They have no pool here, so the
-// data comes from GeckoTerminal. Trading works without it.
+// Prices and charts of tokens that are traded through Jupiter. They have no pool here. Prices
+// come from Jupiter, candles from GeckoTerminal, because Jupiter has no public API for them.
+// Trading works without either.
 //   GECKO_URL    another address, such as the local mock
 //   TOKEN_LIST   JSON file with the offered tokens, default services/tokens.json
-import { PublicKey } from "@solana/web3.js";
 import { readFileSync } from "node:fs";
 import type { Candle, ExternalStats, ListedToken } from "../app/src/lib/api.ts";
-import { connection } from "./db.ts";
 import { HttpError } from "./http.ts";
+import { tokenInfo } from "./jupiter.ts";
 
 const URL = process.env.GECKO_URL ?? "https://api.geckoterminal.com/api/v2";
 const LIST = process.env.TOKEN_LIST ?? new globalThis.URL("tokens.json", import.meta.url);
-const SOL_ID = "solana_So11111111111111111111111111111111111111112";
+const SOL = "So11111111111111111111111111111111111111112";
+const SOL_ID = `solana_${SOL}`;
 /** The free API allows about 30 calls a minute. */
-const STATS_MS = 90_000;
+const POOL_MS = 600_000;
 const CANDLES_MS = 30_000;
 const PAUSE_MS = 2_200;
+/** Before asking again after "too many requests". */
+const BUSY_MS = 6_000;
 const FRAMES: Record<string, string> = {
   60: "minute?aggregate=1",
   300: "minute?aggregate=5",
@@ -32,86 +35,93 @@ let queue: Promise<unknown> = Promise.resolve();
 function get(path: string, keepMs: number): Promise<any> {
   const known = cache.get(path);
   if (known && known.until > Date.now()) return known.value;
-  const value = queue.then(async () => {
-    const response = await fetch(URL + path, { signal: AbortSignal.timeout(8_000) });
+  const fresh = queue.then(async () => {
+    const ask = () => fetch(URL + path, { signal: AbortSignal.timeout(8_000) });
+    let response = await ask();
+    if (response.status === 429) {
+      await new Promise((r) => setTimeout(r, BUSY_MS));
+      response = await ask();
+    }
     if (!response.ok) throw new Error(`GeckoTerminal answered ${response.status}`);
     return response.json();
   });
+  // An old answer is better than none.
+  const value = known ? fresh.catch(() => known.value) : fresh;
   const pause = process.env.GECKO_URL ? 0 : PAUSE_MS;
-  queue = value.catch(() => {}).then(() => new Promise((r) => setTimeout(r, pause)));
+  queue = fresh.catch(() => {}).then(() => new Promise((r) => setTimeout(r, pause)));
   const entry = { until: Date.now() + keepMs, value };
   cache.set(path, entry);
   // Do not hold on to a failure for as long as to an answer.
-  value.catch(() => (entry.until = Math.min(entry.until, Date.now() + 10_000)));
+  fresh.catch(() => (entry.until = Math.min(entry.until, Date.now() + 10_000)));
   if (cache.size > 500) cache.delete(cache.keys().next().value!);
   return value;
 }
 
-const decimals = new Map<string, number>();
-async function decimalsOf(mint: string): Promise<number> {
-  if (!decimals.has(mint)) {
-    const info = await connection.getAccountInfo(new PublicKey(mint));
-    if (!info) throw new Error(`${mint} does not exist on this cluster`);
-    decimals.set(mint, info.data[44]!);
-  }
-  return decimals.get(mint)!;
-}
+/** One question for all tokens, so that visitors share the answer. */
+const info = () => tokenInfo([SOL, ...tokens().map((t) => t.mint)]);
 
-/** The most liquid pool that is priced in SOL. */
-async function poolOf(mint: string) {
-  const { data } = await get(`/networks/solana/tokens/${mint}/pools?page=1`, STATS_MS);
+/** The most liquid pool of a token; unless in USD, one that is priced in SOL. */
+async function poolOf(mint: string, inUsd: boolean) {
+  const { data } = await get(`/networks/solana/tokens/${mint}/pools?page=1`, POOL_MS);
   const pools = (data as any[]).filter(
     ({ relationships: r }) =>
-      r.quote_token.data.id === SOL_ID && r.base_token.data.id === `solana_${mint}`,
+      r.base_token.data.id === `solana_${mint}` && (inUsd || r.quote_token.data.id === SOL_ID),
   );
   const liquidity = (p: any) => Number(p.attributes.reserve_in_usd) || 0;
   const best = pools.sort((a, b) => liquidity(b) - liquidity(a))[0];
-  if (!best) throw new Error(`no SOL pool of ${mint}`);
+  if (!best) throw new Error(`no pool of ${mint}`);
   return best.attributes;
 }
-const number = (value: unknown) => (Number.isFinite(Number(value ?? NaN)) ? Number(value) : null);
 
 const latest: Record<string, ExternalStats> = {};
 let refreshing: Promise<void> | undefined;
 async function refresh() {
-  await Promise.all(
-    tokens()
-      .filter((t) => t.spot !== false)
-      .map(async ({ mint }) => {
-        try {
-          const [pool, digits] = await Promise.all([poolOf(mint), decimalsOf(mint)]);
-          const price = number(pool.base_token_price_quote_token);
-          if (!price) return;
-          const change = number(pool.price_change_percentage?.h24);
-          latest[mint] = {
-            price: price * 10 ** (9 - digits),
-            change: change === null ? null : change / 100,
-            volumeUsd: number(pool.volume_usd?.h24),
-            liquidityUsd: number(pool.reserve_in_usd),
-          };
-        } catch (error) {
-          console.warn(`Market data: ${String(error)}`);
-        }
-      }),
-  );
+  try {
+    const { [SOL]: sol, ...others } = await info();
+    for (const [mint, token] of Object.entries(others)) {
+      if (!token.usdPrice) continue;
+      const [day, solDay] = [token.stats24h ?? {}, sol.stats24h ?? {}];
+      latest[mint] = {
+        price: (token.usdPrice / sol.usdPrice) * 10 ** (9 - token.decimals),
+        // Jupiter tells changes in USD, but the markets here are priced in SOL.
+        change:
+          day.priceChange === undefined
+            ? null
+            : (100 + day.priceChange) / (100 + (solDay.priceChange ?? 0)) - 1,
+        volumeUsd: (day.buyVolume ?? 0) + (day.sellVolume ?? 0) || null,
+        liquidityUsd: token.liquidity ?? null,
+      };
+    }
+  } catch (error) {
+    console.warn(`Market data: ${String(error)}`);
+  }
 }
-/** Answers at once with what is known; a refresh runs in the background if it is due. */
-export function stats() {
+/** Answers with what is known, while a refresh runs in the background if it is due. */
+export async function stats() {
   refreshing ??= refresh().finally(() => (refreshing = undefined));
+  if (Object.keys(latest).length === 0) await refreshing;
   return latest;
 }
 
-export async function candles(mint: string, interval: number): Promise<Candle[]> {
+/** Tokens that can be traded with leverage. */
+const PERPS = new Set([
+  SOL,
+  "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh", // BTC
+  "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs", // ETH
+]);
+
+/** Prices are lamports per token base unit, or USD per token. */
+export async function candles(mint: string, interval: number, inUsd: boolean): Promise<Candle[]> {
   const frame = FRAMES[interval];
   if (!frame) throw new HttpError(400, "Invalid interval.");
-  if (!tokens().some((t) => t.mint === mint)) throw new HttpError(404, "Unknown token.");
+  if (!(inUsd ? PERPS.has(mint) : tokens().some((t) => t.mint === mint))) throw new HttpError(404, "Unknown token.");
   try {
-    const [{ address }, digits] = await Promise.all([poolOf(mint), decimalsOf(mint)]);
+    const [{ address }, known] = await Promise.all([poolOf(mint, inUsd), inUsd ? undefined : info()]);
     const { data } = await get(
-      `/networks/solana/pools/${address}/ohlcv/${frame}&limit=1000&currency=token&token=base`,
+      `/networks/solana/pools/${address}/ohlcv/${frame}&limit=1000&currency=${inUsd ? "usd" : "token"}&token=base`,
       CANDLES_MS,
     );
-    const scale = 10 ** (9 - digits);
+    const scale = known ? 10 ** (9 - known[mint].decimals) : 1;
     return (data.attributes.ohlcv_list as number[][])
       .map(([time, open, high, low, close, volume]) => ({
         time: time!,

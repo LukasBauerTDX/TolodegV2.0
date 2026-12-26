@@ -1,4 +1,4 @@
-// Types and client of the market data served by services/api.ts.
+// Types and client of the server (services/api.ts), which also delivers this page.
 
 /** Prices are lamports per token base unit; multiply by 10^(decimals - 9) for SOL per token. */
 export interface Candle {
@@ -15,9 +15,9 @@ export interface Candle {
 export interface TradeRow {
   id: number;
   signature: string;
-  /** Pool, or the token's mint if the liquidity came from 0x. */
+  /** Pool, or the token's mint if the liquidity came from Jupiter. */
   pool: string;
-  kind: "swap" | "limitOrder" | "external" | "openPosition" | "closePosition" | "liquidation";
+  kind: "swap" | "limitOrder" | "widget";
   isBuy: boolean;
   trader: string;
   sol: string;
@@ -37,15 +37,12 @@ export interface MarketStats {
 export const INTERVALS = { "15s": 15, "1m": 60, "5m": 300, "15m": 900, "1h": 3_600, "4h": 14_400, "1D": 86_400 };
 export type Interval = keyof typeof INTERVALS;
 
-/** A finished trade, computed by the server from on-chain data. Amounts are lamports. */
+/** A sale compared with what the tokens had cost. Amounts are lamports. */
 export interface TradeResult {
   key: string;
   pool: string;
-  kind: "spot" | "long" | "short";
-  liquidated: boolean;
   cost: number;
   proceeds: number;
-  leverage: number;
   /** Lamports per token base unit. */
   entryPrice: number;
   exitPrice: number;
@@ -59,26 +56,26 @@ export interface ListedToken {
   /** False for tokens that only appear in the swap form, such as stablecoins. */
   spot?: boolean;
 }
-/** What the server offers through 0x. */
-export interface ZeroExInfo {
-  enabled: boolean;
+/** How this site is set up. */
+export interface SiteInfo {
+  network: "mainnet" | "testnet" | "devnet" | "localnet";
   tokens: ListedToken[];
-  /** Address lookup table that keeps transactions with a 0x route small enough. */
-  lookupTable: string | null;
+  /** Null where Jupiter does not work, that is anywhere but on mainnet. */
+  widget: {
+    script: string;
+    /** Collects the fee of the widget. Without it swaps carry no fee of this site. */
+    referralAccount: string | null;
+    feeBps: number;
+  } | null;
+  /** Address of Jupiter's leverage API, or null where it does not work. */
+  perps: string | null;
 }
-/** A route found by 0x, normalized by the server. Amounts are base units. */
-export interface ZeroExQuote {
-  amountOut: string;
-  minAmountOut: string;
-  instructions: {
-    programId: string;
-    accounts: { pubkey: string; isSigner: boolean; isWritable: boolean }[];
-    /** base64 */
-    data: string;
-  }[];
-  lookupTables: string[];
+/** Fees a trader paid through the widget, in lamports. */
+export interface PaidFees {
+  total: string;
 }
-/** Market data of tokens traded through 0x, from GeckoTerminal. */
+
+/** Market data of tokens traded through Jupiter. */
 export interface ExternalStats {
   /** Lamports per token base unit. */
   price: number;
@@ -88,33 +85,33 @@ export interface ExternalStats {
   liquidityUsd: number | null;
 }
 
-export const BASE: string | undefined = import.meta.env?.VITE_API_URL;
-export const hasHistory = Boolean(BASE);
-
-async function get<T>(path: string, params: Record<string, string>): Promise<T> {
-  if (!BASE) throw new Error("VITE_API_URL is not set");
-  const response = await fetch(`${BASE}${path}?${new URLSearchParams(params)}`);
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api${path}`, init);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error ?? `API: ${response.status}`);
+  if (!response.ok) throw new Error(data.error ?? `The server answered ${response.status}.`);
   return data as T;
 }
+const get = <T>(path: string, params: Record<string, string> = {}) =>
+  request<T>(`${path}?${new URLSearchParams(params)}`);
 
+export const fetchInfo = () => get<SiteInfo>("/info");
+export const fetchPaidFees = (trader: string) => get<PaidFees>("/refunds", { trader });
+/** A transaction (base64) that is signed by the operator and pays the open refund. */
+export const requestRefund = (trader: string) =>
+  request<{ transaction: string }>("/refunds/claim", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ trader }),
+  });
 export const fetchCandles = (pool: string, interval: Interval) =>
   get<Candle[]>("/candles", { pool, interval: String(INTERVALS[interval]) });
 /** Latest trades of a market or of a trader, newest first. */
 export const fetchTrades = (by: { pool: string } | { trader: string }) =>
   get<TradeRow[]>("/trades", by);
-export const fetchStats = () => get<Record<string, MarketStats>>("/stats", {});
+export const fetchStats = () => get<Record<string, MarketStats>>("/stats");
 export const fetchResults = (owner: string) => get<TradeResult[]>("/results", { owner });
 
-export const fetchZeroExInfo = () => get<ZeroExInfo>("/0x/info", {});
-export const fetchZeroExQuote = (params: {
-  sell: string;
-  buy: string;
-  amount: string;
-  taker: string;
-  slippage: string;
-}) => get<ZeroExQuote>("/0x/quote", params);
-export const fetchExternalStats = () => get<Record<string, ExternalStats>>("/external/stats", {});
-export const fetchExternalCandles = (mint: string, interval: Interval) =>
-  get<Candle[]>("/external/candles", { mint, interval: String(INTERVALS[interval]) });
+export const fetchExternalStats = () => get<Record<string, ExternalStats>>("/external/stats");
+/** In USD, prices are those of a whole token. */
+export const fetchExternalCandles = (mint: string, interval: Interval, currency: "SOL" | "USD") =>
+  get<Candle[]>("/external/candles", { mint, currency, interval: String(INTERVALS[interval]) });

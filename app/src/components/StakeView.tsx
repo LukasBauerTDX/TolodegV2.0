@@ -8,7 +8,7 @@ import { ActionButton, AmountField, Choice, Rows, StatusMessage } from "./ui.tsx
 const YEAR = 31_536_000;
 
 export function StakeView({ exchange }: { exchange: Exchange }) {
-  const { client, config, msw, stakePool, stake } = exchange;
+  const { client, config, msw, stakePool, stake, mswPool } = exchange;
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [text, setText] = useState("");
   const { status, send, busy, reset } = useSend(exchange.refresh);
@@ -25,8 +25,7 @@ export function StakeView({ exchange }: { exchange: Exchange }) {
   const staked = stake ? big(stake.amount) : 0n;
   const rewards = stake ? claimable(stakePool, stake, now) : 0n;
   const total = big(stakePool.totalStaked);
-  const reference = exchange.pools.find((p) => config.referencePool?.equals(p.address));
-  const value = reference ? tokensToLamports(total, spotPrice(reservesOf(reference))) : 0n;
+  const value = mswPool ? tokensToLamports(total, spotPrice(reservesOf(mswPool))) : 0n;
   const yearly = stakeRewardRate(stakePool, now) * YEAR;
 
   const apr = value > 0n ? yearly / Number(value) : null;

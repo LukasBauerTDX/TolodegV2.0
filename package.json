@@ -16,8 +16,9 @@
     "admin": "tsx scripts/admin.ts",
     "api": "tsx services/api.ts",
     "keeper": "tsx services/keeper.ts",
-    "demo": "tsx scripts/demo.ts",
-    "mock-0x": "tsx scripts/mock-0x.ts",
+    "wallet": "tsx scripts/wallet.ts",
+    "referral": "tsx scripts/referral.ts",
+    "mock-jupiter": "tsx scripts/mock-jupiter.ts",
     "test:e2e": "tsx scripts/e2e.ts",
     "dev": "vite app",
     "build": "tsc --noEmit && vite build app",
@@ -34,7 +35,8 @@
     "bn.js": "^5.2.5",
     "lightweight-charts": "^5.4.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16"
   },
   "devDependencies": {
     "@types/bn.js": "^5.2.0",
@@ -42,7 +44,6 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "tsx": "^4.23.16",
     "typescript": "^5.9.0",
     "vite": "^8.4.5",
     "vite-plugin-node-polyfills": "^0.28.0"

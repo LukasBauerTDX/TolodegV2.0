@@ -20,7 +20,7 @@ use anchor_spl::{
     token_interface::{Mint, TokenAccount},
 };
 use litesvm::{types::TransactionMetadata, LiteSVM};
-use moonswap::{constants::*, instructions::OpenParams, state::*};
+use moonswap::{constants::*, state::*};
 use solana_clock::Clock;
 use solana_keypair::Keypair;
 use solana_message::Message;
@@ -61,15 +61,6 @@ pub fn vault_pda(pool: &Pubkey, mint: &Pubkey) -> Pubkey {
 pub fn lp_pda(pool: &Pubkey) -> Pubkey {
     pda(&[LP_MINT_SEED, pool.as_ref()])
 }
-pub fn lend_pda(mint: &Pubkey) -> Pubkey {
-    pda(&[LEND_SEED, mint.as_ref()])
-}
-pub fn lend_vault(mint: &Pubkey) -> Pubkey {
-    pda(&[LEND_VAULT_SEED, lend_pda(mint).as_ref()])
-}
-pub fn share_mint(mint: &Pubkey) -> Pubkey {
-    pda(&[SHARE_MINT_SEED, lend_pda(mint).as_ref()])
-}
 pub fn stake_pool() -> Pubkey {
     pda(&[STAKE_POOL_SEED])
 }
@@ -78,9 +69,6 @@ pub fn stake_pda(owner: &Pubkey) -> Pubkey {
 }
 pub fn order_pda(owner: &Pubkey, id: u64) -> Pubkey {
     pda(&[ORDER_SEED, owner.as_ref(), &id.to_le_bytes()])
-}
-pub fn position_pda(owner: &Pubkey, id: u64) -> Pubkey {
-    pda(&[POSITION_SEED, owner.as_ref(), &id.to_le_bytes()])
 }
 pub fn escrows(account: &Pubkey) -> (Pubkey, Pubkey) {
     (
@@ -102,12 +90,12 @@ pub fn default_params(treasury: Pubkey) -> ConfigParams {
         treasury,
         lp_fee_bps: 25,
         protocol_fee_bps: 5,
+        limit_fee_bps: 10,
         staker_share_bps: 5_000,
         refund_bps: 10_000,
         daily_refund_cap: 1_000_000 * MSW_UNIT,
         price_window_secs: WINDOW as u32,
-        max_leverage: 5,
-        maintenance_margin_bps: 800,
+        refund_operator: Pubkey::default(),
     }
 }
 
@@ -193,7 +181,7 @@ impl Env {
             .unwrap();
         env.set_reference_pool(&msw).unwrap();
         env.create_stake_pool().unwrap();
-        env.set_features(&msw, true, false).unwrap();
+        env.set_features(&msw, true).unwrap();
         env
     }
 
@@ -204,7 +192,7 @@ impl Env {
         self.create_pool(&token).unwrap();
         self.add_liquidity(&admin, &token, 100_000 * UNIT, 1_000 * SOL)
             .unwrap();
-        self.set_features(&token, true, true).unwrap();
+        self.set_features(&token, true).unwrap();
         token
     }
 
@@ -452,12 +440,6 @@ impl Env {
     pub fn config(&self) -> Config {
         self.state(&config_pda())
     }
-    pub fn lend_pool(&self, mint: &Pubkey) -> LendPool {
-        self.state(&lend_pda(mint))
-    }
-    pub fn position(&self, owner: &Pubkey, id: u64) -> Position {
-        self.state(&position_pda(owner, id))
-    }
     pub fn exists(&self, address: &Pubkey) -> bool {
         self.svm
             .get_account(address)
@@ -476,14 +458,6 @@ impl Env {
             self.token(&pool.vault_sol).amount,
             pool.reserve_sol + pool.lp_fees + pool.protocol_fees
         );
-        for mint in [token, &WSOL_MINT] {
-            if self.exists(&lend_pda(mint)) {
-                assert_eq!(
-                    self.token(&lend_vault(mint)).amount,
-                    self.lend_pool(mint).cash
-                );
-            }
-        }
     }
 
     // --- program instructions -----------------------------------------------
@@ -556,12 +530,12 @@ impl Env {
         )
     }
 
-    pub fn set_features(&mut self, token: &Pubkey, refunds: bool, margin: bool) -> TxResult {
+    pub fn set_features(&mut self, token: &Pubkey, refunds: bool) -> TxResult {
         let admin = self.admin.insecure_clone();
         self.admin_pool(
             &admin,
             &pool_pda(token),
-            moonswap::instruction::SetPoolFeatures { refunds, margin }.data(),
+            moonswap::instruction::SetPoolFeatures { refunds }.data(),
         )
     }
 
@@ -658,19 +632,24 @@ impl Env {
         self.send(&[ix(accounts, data)], user)
     }
 
-    pub fn collect_fees(&mut self, token: &Pubkey, recipient: &Pubkey) -> TxResult {
-        let admin = self.admin.insecure_clone();
+    pub fn collect_fees(&mut self, token: &Pubkey, treasury: &Pubkey, max_amount: u64) -> TxResult {
+        let payer = self.trader(0);
         let accounts = moonswap::accounts::CollectProtocolFees {
-            config: config_pda(),
+            payer: payer.pubkey(),
+            payer_sol: self.create_ata(&payer.pubkey(), &WSOL_MINT),
             market: self.market(token),
-            treasury_sol: self.create_ata(recipient, &WSOL_MINT),
-            stake_pool: stake_pool(),
-            stake_rewards: pda(&[STAKE_REWARDS_SEED]),
+            fees: moonswap::accounts::FeeAccounts {
+                treasury: *treasury,
+                ..self.fee_accounts()
+            },
             token_program: spl_token::ID,
         };
         self.send(
-            &[ix(accounts, moonswap::instruction::CollectProtocolFees {})],
-            &admin,
+            &[ix(
+                accounts,
+                moonswap::instruction::CollectProtocolFees { max_amount },
+            )],
+            &payer,
         )
     }
 
@@ -898,18 +877,28 @@ impl Env {
         self.svm.airdrop(&treasury, SOL).unwrap();
     }
 
-    pub fn pay_fee(&mut self, payer: &Keypair, lamports: u64) -> TxResult {
-        let msw = self.msw;
-        self.create_ata(&payer.pubkey(), &msw);
-        let accounts = moonswap::accounts::PayFee {
-            payer: payer.pubkey(),
-            fees: self.fee_accounts(),
-            refunds: self.refunds(&payer.pubkey()),
+    pub fn claim_refund(
+        &mut self,
+        trader: &Keypair,
+        operator: &Keypair,
+        total_fee: u64,
+    ) -> TxResult {
+        let accounts = moonswap::accounts::ClaimRefund {
+            trader: trader.pubkey(),
+            operator: operator.pubkey(),
+            config: config_pda(),
+            refund_account: pda(&[REFUND_SEED, trader.pubkey().as_ref()]),
+            refunds: self.refunds(&trader.pubkey()),
             token_2022_program: spl_token_2022::ID,
+            system_program: anchor_lang::system_program::ID,
         };
-        self.send(
-            &[ix(accounts, moonswap::instruction::PayFee { lamports })],
-            payer,
+        self.send_signed(
+            &[ix(
+                accounts,
+                moonswap::instruction::ClaimRefund { total_fee },
+            )],
+            trader,
+            &[operator],
         )
     }
 
@@ -943,146 +932,6 @@ impl Env {
             )],
             keeper,
         )
-    }
-
-    // --- lending and margin -------------------------------------------------
-
-    pub fn create_lend_pool(&mut self, mint: &Pubkey) -> TxResult {
-        let admin = self.admin.insecure_clone();
-        let accounts = moonswap::accounts::CreateLendPool {
-            payer: admin.pubkey(),
-            lend_pool: lend_pda(mint),
-            mint: *mint,
-            vault: lend_vault(mint),
-            share_mint: share_mint(mint),
-            mint_token_program: self.token_program(mint),
-            token_program: spl_token::ID,
-            system_program: anchor_lang::system_program::ID,
-        };
-        self.send(
-            &[ix(accounts, moonswap::instruction::CreateLendPool {})],
-            &admin,
-        )
-    }
-
-    fn lend_accounts(&mut self, user: &Keypair, mint: &Pubkey) -> moonswap::accounts::Lend {
-        moonswap::accounts::Lend {
-            user: user.pubkey(),
-            lend_pool: lend_pda(mint),
-            mint: *mint,
-            vault: lend_vault(mint),
-            share_mint: share_mint(mint),
-            user_token: self.create_ata(&user.pubkey(), mint),
-            user_shares: self.create_ata(&user.pubkey(), &share_mint(mint)),
-            token_program: spl_token::ID,
-            token_2022_program: spl_token_2022::ID,
-        }
-    }
-
-    pub fn lend(&mut self, user: &Keypair, mint: &Pubkey, amount: u64) -> TxResult {
-        if *mint == WSOL_MINT {
-            self.wrap_sol(&user.pubkey(), amount);
-        } else {
-            self.mint_to(mint, &user.pubkey(), amount);
-        }
-        let accounts = self.lend_accounts(user, mint);
-        self.send(
-            &[ix(accounts, moonswap::instruction::Lend { amount })],
-            user,
-        )
-    }
-
-    pub fn withdraw(&mut self, user: &Keypair, mint: &Pubkey, shares: u64) -> TxResult {
-        let accounts = self.lend_accounts(user, mint);
-        self.send(
-            &[ix(accounts, moonswap::instruction::Withdraw { shares })],
-            user,
-        )
-    }
-
-    pub fn open(&mut self, owner: &Keypair, token: &Pubkey, params: OpenParams) -> TxResult {
-        let mint = if params.is_long { WSOL_MINT } else { *token };
-        self.open_with(owner, token, params, &mint)
-    }
-
-    pub fn open_with(
-        &mut self,
-        owner: &Keypair,
-        token: &Pubkey,
-        params: OpenParams,
-        borrowed: &Pubkey,
-    ) -> TxResult {
-        let key = owner.pubkey();
-        let position = position_pda(&key, params.id);
-        let (escrow_token, escrow_sol) = escrows(&position);
-        let accounts = moonswap::accounts::OpenPosition {
-            owner: key,
-            config: config_pda(),
-            market: self.market(token),
-            token_mint: *token,
-            wsol_mint: WSOL_MINT,
-            position,
-            owner_sol: self.ata(&key, &WSOL_MINT),
-            escrow_token,
-            escrow_sol,
-            lend_pool: lend_pda(borrowed),
-            vault: lend_vault(borrowed),
-            refunds: self.refunds(&key),
-            mint_token_program: self.token_program(token),
-            token_program: spl_token::ID,
-            token_2022_program: spl_token_2022::ID,
-            system_program: anchor_lang::system_program::ID,
-        };
-        self.send(
-            &[ix(accounts, moonswap::instruction::OpenPosition { params })],
-            owner,
-        )
-    }
-
-    pub fn close_ix(
-        &mut self,
-        authority: &Pubkey,
-        owner: &Pubkey,
-        token: &Pubkey,
-        id: u64,
-        min_payout: u64,
-    ) -> Instruction {
-        let position = position_pda(owner, id);
-        let (escrow_token, escrow_sol) = escrows(&position);
-        let borrowed = if self.position(owner, id).is_long {
-            WSOL_MINT
-        } else {
-            *token
-        };
-        let accounts = moonswap::accounts::ClosePosition {
-            authority: *authority,
-            owner: *owner,
-            config: config_pda(),
-            market: self.market(token),
-            position,
-            escrow_token,
-            escrow_sol,
-            lend_pool: lend_pda(&borrowed),
-            vault: lend_vault(&borrowed),
-            refunds: self.refunds(owner),
-            token_program: spl_token::ID,
-            token_2022_program: spl_token_2022::ID,
-        };
-        ix(
-            accounts,
-            moonswap::instruction::ClosePosition { min_payout },
-        )
-    }
-
-    pub fn close(
-        &mut self,
-        authority: &Keypair,
-        owner: &Pubkey,
-        token: &Pubkey,
-        id: u64,
-    ) -> TxResult {
-        let ix = self.close_ix(&authority.pubkey(), owner, token, id, 0);
-        self.send(&[ix], authority)
     }
 }
 

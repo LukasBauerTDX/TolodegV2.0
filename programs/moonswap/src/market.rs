@@ -1,7 +1,13 @@
 //! Account groups shared by everything that trades against a pool.
 
 use crate::{
-    constants::*, errors::MoonSwapError, events::FeeRefunded, math::mul_div, price, state::*, token,
+    constants::*,
+    errors::MoonSwapError,
+    events::FeeRefunded,
+    math::{mul_div, mul_div_ceil},
+    price,
+    state::*,
+    token,
 };
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount};
@@ -103,30 +109,32 @@ pub struct RefundAccounts<'info> {
 }
 
 impl<'info> RefundAccounts<'info> {
-    /// `fee` in lamports, counting only fees paid in pools with refunds enabled.
+    /// `fee` in lamports, counting only fees paid in pools with refunds enabled. Returns how
+    /// much of it was refunded.
     pub fn refund(
         &self,
         config: &mut Account<'info, Config>,
         trader: &Pubkey,
         fee: u64,
         now: i64,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         require_keys_eq!(
             self.msw_mint.key(),
             config.msw_mint,
             MoonSwapError::InvalidMint
         );
         let Some(trader_msw) = &self.trader_msw else {
-            return Ok(());
+            return Ok(0);
         };
         require_keys_eq!(trader_msw.owner, *trader, MoonSwapError::Unauthorized);
-        let amount = self
-            .value_in_msw(config, fee, now)?
+        let full = self.value_in_msw(config, fee, now)?;
+        let amount = full
             .min(config.remaining_today(now))
             .min(self.reward_vault.amount);
         if amount == 0 {
-            return Ok(());
+            return Ok(0);
         }
+        let refunded = mul_div_ceil(fee, amount, full)?;
         config.record_refund(amount, now);
         token::transfer(
             &self.reward_vault,
@@ -138,10 +146,10 @@ impl<'info> RefundAccounts<'info> {
         )?;
         emit!(FeeRefunded {
             trader: *trader,
-            fee,
+            fee: refunded,
             msw_amount: amount,
         });
-        Ok(())
+        Ok(refunded)
     }
 
     /// Uses the higher of current and averaged MSW price, so that crashing the price for

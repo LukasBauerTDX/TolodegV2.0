@@ -36,13 +36,6 @@ export function quoteExactIn(
   return gross > fee ? { sol: gross - fee, token: amountIn, fee } : null;
 }
 
-/** Lamports needed to buy exactly `tokens`; null if the pool holds too few. */
-export function solForTokens(tokens: bigint, r: Reserves, feeBps: bigint): bigint | null {
-  if (tokens >= r.token) return null;
-  const net = ceilDiv(r.sol * tokens, r.token - tokens);
-  return ceilDiv(net * BPS, BPS - feeBps);
-}
-
 /** Lamports per token base unit in Q64.64. */
 export const spotPrice = (r: Reserves): bigint => (r.token > 0n ? (r.sol * Q64) / r.token : 0n);
 export const tokensToLamports = (tokens: bigint, price: bigint) => (tokens * price) / Q64;

@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { confirm } from "../lib/useMoonSwap.ts";
 
 const PickerContext = createContext<() => void>(() => {});
 /** Opens the wallet selection. */
@@ -139,8 +140,8 @@ export function Faucet({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       const signature = await connection.requestAirdrop(publicKey, 100 * LAMPORTS_PER_SOL);
-      const latest = await connection.getLatestBlockhash();
-      await connection.confirmTransaction({ signature, ...latest });
+      const { lastValidBlockHeight } = await connection.getLatestBlockhash();
+      await confirm(connection, signature, lastValidBlockHeight);
       onDone();
     } finally {
       setBusy(false);

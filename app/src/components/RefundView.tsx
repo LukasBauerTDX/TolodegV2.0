@@ -1,9 +1,15 @@
+import { useWallet } from "@solana/wallet-adapter-react";
+import { Transaction } from "@solana/web3.js";
+import { useCallback } from "react";
+import { fetchPaidFees, requestRefund } from "../lib/api.ts";
 import { display, percent } from "../lib/format.ts";
-import { big, feeBps, remainingToday } from "../lib/moonswap.ts";
-import type { Exchange } from "../lib/useMoonSwap.ts";
+import { big, estimateRefund, feeBps, limitFeeBps, remainingToday } from "../lib/moonswap.ts";
+import { useRemote, useSend, type Exchange } from "../lib/useMoonSwap.ts";
+import { ActionButton, StatusMessage } from "./ui.tsx";
 
 export function RefundView({ exchange }: { exchange: Exchange }) {
-  const { config, msw, rewardVault, pools } = exchange;
+  const { config, msw, rewardVault, widget } = exchange;
+  const fee = (bps: bigint | number) => percent(Number(bps) / 10_000);
   const left = remainingToday(config);
   const amount = (n: bigint) => `${display(n, msw.decimals)} MSW`;
   const stats = [
@@ -12,18 +18,21 @@ export function RefundView({ exchange }: { exchange: Exchange }) {
     ["Refunded so far", amount(big(config.refundedTotal))],
     ["Reserve", amount(rewardVault)],
   ];
-  const markets = pools.filter((p) => p.state.refundsEnabled).map((p) => exchange.tokenOf(p).symbol);
-  if (exchange.zeroEx.enabled) markets.push("everything routed through 0x");
   return (
     <section className="card wide">
       <h1>Fees back in MSW</h1>
       <p>
-        Every trade costs a {percent(Number(feeBps(config)) / 10_000)} fee in SOL. You get{" "}
+        {widget?.referralAccount &&
+          `Swaps and market orders through Jupiter cost ${fee(widget.feeBps)}. `}
+        Limit and stop orders cost {fee(limitFeeBps(config))}, market orders for MSW{" "}
+        {fee(feeBps(config))}. You get{" "}
         {config.params.refundBps === 10_000
-          ? "its full value"
-          : `${percent(config.params.refundBps / 10_000)} of its value`}{" "}
-        back in MSW within the same transaction.
+          ? "the full value"
+          : `${percent(config.params.refundBps / 10_000)} of the value`}{" "}
+        back in MSW: orders and MSW trades pay it out right away, fees of Jupiter's swap form add
+        up here until you collect them.
       </p>
+      <Claim exchange={exchange} />
       <dl className="stats">
         {stats.map(([label, value]) => (
           <div key={label}>
@@ -32,16 +41,57 @@ export function RefundView({ exchange }: { exchange: Exchange }) {
           </div>
         ))}
       </dl>
-      <p>Markets with refunds: {markets.join(", ") || "none yet"}</p>
       <p className="small">
-        Solana's network fee is not included. The refund uses the current MSW price or its average
+        Solana's network fee is not refunded. The refund uses the current MSW price or its average
         over {config.params.priceWindowSecs / 60} minutes, whichever is higher. When the daily limit
-        (UTC) or the reserve is used up, trading continues without refunds. MSW has a fixed supply,
-        so the reserve is finite.
+        (UTC) or the reserve is used up, trading continues; fees of the swap form can still be
+        collected on another day. MSW has a fixed supply, so the reserve is finite.
       </p>
       <p className="small">
         MSW address: <code>{msw.mint.toBase58()}</code>
       </p>
     </section>
+  );
+}
+
+function Claim({ exchange }: { exchange: Exchange }) {
+  const { client, msw, version } = exchange;
+  const { publicKey } = useWallet();
+  const trader = publicKey?.toBase58();
+  const load = useCallback(async () => {
+    if (!publicKey) return 0n;
+    const [paid, refunded] = await Promise.all([
+      fetchPaidFees(publicKey.toBase58()),
+      client.refundedFees(publicKey),
+    ]);
+    const open = BigInt(paid.total) - refunded;
+    return open > 0n ? open : 0n;
+    // `version` reloads the amount after a claim.
+  }, [client, trader, version]);
+  const { data, failed } = useRemote(load, 10_000);
+  const { status, send, busy } = useSend(exchange.refresh);
+  const open = data ?? 0n;
+  const refund = estimateRefund(open, exchange);
+  const claim = () =>
+    send(async (user) => {
+      const { transaction } = await requestRefund(user.toBase58());
+      return Transaction.from(Buffer.from(transaction, "base64"));
+    });
+  return (
+    <>
+      <div className="claim">
+        <div>
+          <span className="muted">Ready to collect</span>
+          <strong>{refund > 0n ? `≈ ${display(refund, msw.decimals)} MSW` : "0 MSW"}</strong>
+          <small className="muted">
+            {failed ? "Not available right now" : `for ${display(open, 9)} SOL of fees`}
+          </small>
+        </div>
+        <ActionButton disabled={refund === 0n} busy={busy} onClick={() => void claim()}>
+          Collect
+        </ActionButton>
+      </div>
+      <StatusMessage status={status} />
+    </>
   );
 }

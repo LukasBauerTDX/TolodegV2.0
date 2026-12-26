@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { fetchTrades, hasHistory, type TradeRow } from "../lib/api.ts";
+import { fetchTrades, type TradeRow } from "../lib/api.ts";
 import { clock, compact, formatPrice } from "../lib/format.ts";
 import { priceToNumber, spotPrice } from "../lib/math.ts";
 import { big, limitPrice, reservesOf, type Order, type Pool, type Token } from "../lib/moonswap.ts";
@@ -28,19 +28,25 @@ const limitsOf = (orders: Order[], token: Token): Limit[] =>
 export function MarketDepth(props: {
   market: Market;
   spot: number | null;
-  orders: Order[];
+  /** Missing until limit orders are possible. */
+  orders?: Order[];
   onPick: (price: number) => void;
 }) {
   const { market, spot, orders, onPick } = props;
   const { token, pool } = market;
-  const [view, setView] = useState<"book" | "trades">("book");
-  const limits = limitsOf(orders, token);
+  const [view, setView] = useState<"book" | "trades">(orders ? "book" : "trades");
+  const limits = limitsOf(orders ?? [], token);
   return (
     <section className="panel depth">
       <Choice
         label="View"
         className="tabs"
-        options={{ book: pool ? "Order book" : "Limit orders", trades: "Recent trades" }}
+        options={
+          {
+            ...(orders && { book: pool ? "Order book" : "Limit orders" }),
+            trades: "Recent trades",
+          } as Record<"book" | "trades", string>
+        }
         value={view}
         onChange={setView}
       />
@@ -108,7 +114,7 @@ function Limits(props: {
       </table>
       {limits.length === 0 && <p className="empty">No open limit orders.</p>}
       <p className="hint">
-        Market orders are routed through 0x, which combines the liquidity of Solana's exchanges.
+        Market orders are routed through Jupiter, which combines the liquidity of Solana's exchanges.
       </p>
     </>
   );
@@ -187,7 +193,7 @@ function Book(props: {
 function Trades({ address, token }: { address: string; token: Token }) {
   const load = useCallback(() => fetchTrades({ pool: address }), [address]);
   const { data, failed } = useRemote<TradeRow[]>(load, 3_000);
-  if (!hasHistory || (failed && !data)) return <p className="empty">Not available.</p>;
+  if (failed && !data) return <p className="empty">Not available.</p>;
   if (!data) return <p className="empty">Loading…</p>;
   if (data.length === 0) return <p className="empty">No trades yet.</p>;
   const scale = 10 ** (token.decimals - 9);

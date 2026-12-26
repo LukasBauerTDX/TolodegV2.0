@@ -1,7 +1,7 @@
 [package]
 name = "moonswap"
 version = "0.1.0"
-description = "MoonSwap: constant-product AMM for Solana with margin trading and fee refunds in MSW"
+description = "MoonSwap: limit orders, MSW pool, staking and fee refunds in MSW"
 edition = "2021"
 license = "MIT"
 

@@ -8,13 +8,15 @@ import {
   priceToNumber,
   tokensToLamports,
 } from "../lib/math.ts";
-import { SOL } from "../lib/moonswap.ts";
+import { SOL, estimateRefund, feeOf, limitFeeBps } from "../lib/moonswap.ts";
 import { useBalances, useSend, type Exchange, type Market } from "../lib/useMoonSwap.ts";
-import { useRoute } from "../lib/useRoute.ts";
+import { mswRoute } from "../lib/mswRoute.ts";
+import { JupiterWidget } from "./JupiterWidget.tsx";
 import {
   ActionButton,
   AmountField,
   Choice,
+  FeeRefund,
   RouteSummary,
   Rows,
   SLIPPAGE,
@@ -26,7 +28,7 @@ import {
 
 type Kind = "market" | "limit" | "stop";
 const KINDS: Record<Kind, string> = { market: "Market", limit: "Limit", stop: "Stop" };
-/** Stops follow the price of a pool; there is none for tokens traded through 0x. */
+/** Stops follow the average price in a pool of MoonSwap; other tokens have none here. */
 const WITHOUT_POOL = { market: "Market", limit: "Limit" } as typeof KINDS;
 /** A triggered stop may fill this much worse than its stop price unless told otherwise. */
 const STOP_TOLERANCE_BPS = 300n;
@@ -56,13 +58,7 @@ export function SpotForm(props: {
   const [input, output] = isBuy ? [SOL, token] : [token, SOL];
   const balance = balanceOf(input);
   const amount = parseAmount(text, input.decimals);
-  const { route, loading, error } = useRoute({
-    exchange,
-    from: input,
-    to: output,
-    amount: kind === "market" ? amount : null,
-    slippageBps: BigInt(slippage),
-  });
+  const route = kind === "market" ? mswRoute(exchange, isBuy, amount, BigInt(slippage)) : null;
 
   // Limit and stop orders: the worst price the owner accepts, fee included.
   const stop = kind === "stop" ? parsePrice(stopText, token.decimals) : null;
@@ -73,6 +69,9 @@ export function SpotForm(props: {
       : null);
   const minimum =
     amount && limit && (isBuy ? lamportsToTokens(amount, limit) : tokensToLamports(amount, limit));
+  const bps = limitFeeBps(exchange.config);
+  // Of the SOL side; a sale has to yield the minimum after the fee.
+  const fee = amount && minimum && feeOf(isBuy ? amount : (minimum * BPS) / (BPS - bps), bps);
   const lacking = amount !== null && balance !== undefined && amount > balance;
   const isStop = kind === "stop";
   const executesNow =
@@ -101,11 +100,27 @@ export function SpotForm(props: {
     price ? formatPrice(priceToNumber(price, token.decimals)) : "0";
   let button: ReactNode = `${isBuy ? "Buy" : "Sell"} ${token.symbol}`;
   if (lacking) button = `Not enough ${input.symbol}`;
-  else if (kind === "market" && loading && !route) button = "Finding the best route…";
   else if (kind !== "market") button = `Place ${kind} ${isBuy ? "buy" : "sell"}`;
+
+  const types = (
+    <Choice label="Order type" options={pool ? KINDS : WITHOUT_POOL} value={kind} onChange={setKind} />
+  );
+  if (kind === "market" && !pool)
+    return (
+      <>
+        {types}
+        <JupiterWidget
+          widget={exchange.widget}
+          mint={token.mint.toBase58()}
+          isRefunded
+          onTrade={() => void exchange.refresh()}
+        />
+      </>
+    );
 
   return (
     <>
+      {types}
       <Choice
         label="Side"
         className="sides"
@@ -117,7 +132,6 @@ export function SpotForm(props: {
           setText("");
         }}
       />
-      <Choice label="Order type" options={pool ? KINDS : WITHOUT_POOL} value={kind} onChange={setKind} />
       {isStop && (
         <AmountField
           label="Stop price"
@@ -149,7 +163,7 @@ export function SpotForm(props: {
       )}
       {kind === "market" && (
         <Choice
-          label="Slippage tolerance"
+          label="Slippage"
           className="labelled"
           options={SLIPPAGE}
           value={slippage}
@@ -167,6 +181,9 @@ export function SpotForm(props: {
           ]}
         />
       )}
+      {kind !== "market" && fee && (
+        <FeeRefund fee={fee} bps={bps} refund={estimateRefund(fee, exchange)} msw={msw} />
+      )}
       {executesNow && (
         <p className="hint">The price already meets your limit: the order will fill right away.</p>
       )}
@@ -183,13 +200,12 @@ export function SpotForm(props: {
       >
         {button}
       </ActionButton>
-      {error && <p className="notice error">{error}</p>}
       <StatusMessage status={status} />
       {kind !== "market" && (
         <p className="hint">
           The amount is held by the program until the order fills, and returned if you cancel.
           Orders always fill completely or not at all
-          {pool ? "." : ", as soon as a route through 0x offers your price."}
+          {pool ? "." : ", as soon as a route through Jupiter offers your price."}
         </p>
       )}
     </>

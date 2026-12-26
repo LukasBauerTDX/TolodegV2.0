@@ -10,14 +10,6 @@ pub fn spot(reserve_sol: u64, reserve_token: u64) -> u128 {
     ((reserve_sol as u128) << 64) / reserve_token as u128
 }
 
-/// Lamports `tokens` are worth, rounded down and saturating.
-pub fn to_lamports(tokens: u64, price: u128) -> u64 {
-    let tokens = tokens as u128;
-    let whole = (price >> 64).saturating_mul(tokens);
-    let fraction = ((price & u64::MAX as u128) * tokens) >> 64;
-    u64::try_from(whole.saturating_add(fraction)).unwrap_or(u64::MAX)
-}
-
 /// Tokens `lamports` buy, rounded down; `None` without a price.
 pub fn to_tokens(lamports: u64, price: u128) -> Option<u64> {
     u64::try_from(((lamports as u128) << 64).checked_div(price)?).ok()
@@ -73,9 +65,7 @@ mod tests {
     #[test]
     fn conversions_round_down_and_survive_extremes() {
         let price = spot(3, 2);
-        assert_eq!(to_lamports(3, price), 4);
         assert_eq!(to_tokens(4, price), Some(2));
-        assert_eq!(to_lamports(u64::MAX, spot(u64::MAX, 1)), u64::MAX);
         assert_eq!(to_tokens(1, 0), None);
         assert_eq!(spot(1, 0), 0);
     }

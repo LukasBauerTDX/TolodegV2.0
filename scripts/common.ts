@@ -13,9 +13,8 @@ import {
 } from "@solana/web3.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { compile } from "../app/src/lib/zeroex.ts";
-
-const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+import { compile } from "../app/src/lib/jupiter.ts";
+import { networkOf } from "./deployment.ts";
 
 export const RPC_URL = process.env.RPC_URL ?? "http://127.0.0.1:8899";
 
@@ -28,12 +27,9 @@ export function loadWallet(): Keypair {
 /** Connects and refuses mainnet unless it was asked for explicitly. */
 export async function connect(): Promise<Connection> {
   const connection = new Connection(RPC_URL, "confirmed");
-  if (
-    (await connection.getGenesisHash()) === MAINNET_GENESIS &&
-    !process.argv.includes("--mainnet")
-  ) {
+  const network = networkOf(await connection.getGenesisHash());
+  if (network === "mainnet" && !process.argv.includes("--mainnet"))
     throw new Error("This is mainnet with real money. Append --mainnet to confirm.");
-  }
   return connection;
 }
 

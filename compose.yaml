@@ -1,0 +1,67 @@
+# MoonSwap on a server at home, see "Host it on a Raspberry Pi" in README.md.
+#   docker compose up -d --build
+
+x-moonswap: &moonswap
+  image: moonswap
+  restart: unless-stopped
+  # Owner of the folders secrets and data. The first user of Ubuntu has these numbers.
+  user: "${PUID:-1000}:${PGID:-1000}"
+  environment: &environment
+    HOME: /tmp
+    RPC_URL: ${RPC_URL:-https://api.mainnet-beta.solana.com}
+    WALLET: /app/secrets/operator.json
+    JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+    WIDGET_FEE_BPS: ${WIDGET_FEE_BPS:-50}
+    FEE_WALLET: ${FEE_WALLET:?Set FEE_WALLET in .env to the address of your Solana wallet}
+    LOOKUP_TABLE: ${LOOKUP_TABLE:-}
+  read_only: true
+  tmpfs: /tmp
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  app:
+    <<: *moonswap
+    build: .
+    # Only from the server itself, for example through an SSH tunnel.
+    ports: ["127.0.0.1:8787:8787"]
+    environment:
+      <<: *environment
+      DB: /app/data/moonswap.db
+      TRUST_PROXY: "1"
+      PERPS_URL: ${PERPS_URL-https://perps-api.jup.ag/v2}
+    volumes:
+      - ./secrets:/app/secrets:ro
+      - ./data:/app/data
+
+  keeper:
+    <<: *moonswap
+    command: npm run -s keeper -- --mainnet
+    volumes:
+      - ./secrets:/app/secrets:ro
+    depends_on: [app]
+
+  # For single commands: docker compose run --rm tools npm run wallet
+  tools:
+    <<: *moonswap
+    restart: "no"
+    profiles: [tools]
+    volumes:
+      - ./secrets:/app/secrets
+
+  # HTTPS, which wallets insist on.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-moonswap.local}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [app]
+
+volumes:
+  caddy:

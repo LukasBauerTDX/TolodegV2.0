@@ -1,13 +1,12 @@
-//! Trades with liquidity from outside MoonSwap, such as routes found by an aggregator.
+//! Orders filled with liquidity from outside MoonSwap, such as routes found by an aggregator.
 //!
-//! The program neither knows nor trusts the venue. `pay_fee` settles the trading fee of a
-//! swap in the same transaction, `fill_order` lets anyone deliver what an order asks for
-//! in exchange for its escrow, wherever the delivery comes from.
+//! The program neither knows nor trusts the venue: `fill_order` lets anyone deliver what an
+//! order asks for in exchange for its escrow, wherever the delivery comes from.
 
 use crate::{
     constants::*,
     errors::MoonSwapError,
-    events::{FeePaid, Trade, TradeKind},
+    events::{Trade, TradeKind},
     instructions::orders::release,
     market::*,
     math::{mul_div, mul_div_ceil},
@@ -40,7 +39,7 @@ pub struct FeeAccounts<'info> {
 
 impl<'info> FeeAccounts<'info> {
     /// Splits `fee` lamports of the payer between stakers and treasury.
-    fn collect(&mut self, payer: &Signer<'info>, fee: u64, now: i64) -> Result<()> {
+    pub fn collect(&mut self, payer: &Signer<'info>, fee: u64, now: i64) -> Result<()> {
         let share = self.config.params.staker_share_bps as u64;
         let mut for_stakers = mul_div(fee, share, BPS_DENOMINATOR)?;
         // An empty wallet cannot receive small amounts. That must not block trading either.
@@ -79,31 +78,6 @@ fn pay_lamports<'info>(from: &Signer<'info>, to: AccountInfo<'info>, lamports: u
 }
 
 #[derive(Accounts)]
-pub struct PayFee<'info> {
-    #[account(mut)]
-    pub payer: Signer<'info>,
-    pub fees: FeeAccounts<'info>,
-    pub refunds: RefundAccounts<'info>,
-    pub token_2022_program: Program<'info, Token2022>,
-}
-
-pub fn pay_fee(ctx: Context<PayFee>, lamports: u64) -> Result<()> {
-    require!(lamports > 0, MoonSwapError::ZeroAmount);
-    let accs = ctx.accounts;
-    let now = Clock::get()?.unix_timestamp;
-    let payer = accs.payer.key();
-    accs.fees.collect(&accs.payer, lamports, now)?;
-    emit!(FeePaid {
-        payer,
-        fee: lamports,
-        fee_bps: accs.fees.config.params.total_fee_bps(),
-        timestamp: now,
-    });
-    accs.refunds
-        .refund(&mut accs.fees.config, &payer, lamports, now)
-}
-
-#[derive(Accounts)]
 pub struct FillOrder<'info> {
     #[account(mut)]
     pub keeper: Signer<'info>,
@@ -139,7 +113,7 @@ pub fn fill_order(ctx: Context<FillOrder>, amount_out: u64) -> Result<()> {
         MoonSwapError::SlippageExceeded
     );
 
-    let bps = accs.fees.config.params.total_fee_bps() as u64;
+    let bps = accs.fees.config.params.limit_fee_bps as u64;
     let (sol_amount, token_amount) = if is_buy {
         (amount_in, amount_out)
     } else {

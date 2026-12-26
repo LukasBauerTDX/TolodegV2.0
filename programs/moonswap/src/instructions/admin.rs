@@ -1,4 +1,6 @@
-use crate::{constants::*, errors::MoonSwapError, market::*, math::mul_div, state::*, token};
+use crate::{
+    constants::*, errors::MoonSwapError, instructions::external::*, market::*, state::*, token,
+};
 use anchor_lang::prelude::*;
 use anchor_spl::{
     token::Token,
@@ -108,36 +110,30 @@ pub fn set_reference_pool(ctx: Context<AdminPool>) -> Result<()> {
     Ok(())
 }
 
-/// Disabling margin only blocks new positions; existing ones can always be closed.
-pub fn set_pool_features(ctx: Context<AdminPool>, refunds: bool, margin: bool) -> Result<()> {
-    let pool = &mut ctx.accounts.pool;
-    pool.refunds_enabled = refunds;
-    pool.margin_enabled = margin;
+pub fn set_pool_features(ctx: Context<AdminPool>, refunds: bool) -> Result<()> {
+    ctx.accounts.pool.refunds_enabled = refunds;
     Ok(())
 }
 
-/// Permissionless: fees can only ever go to stakers and treasury.
+/// Permissionless: fees can only ever go to stakers and treasury. The payer advances them in
+/// SOL and gets them back in wrapped SOL, so that the treasury never has to unwrap anything.
 #[derive(Accounts)]
 pub struct CollectProtocolFees<'info> {
-    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
-    pub config: Box<Account<'info, Config>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut, token::mint = WSOL_MINT, token::authority = payer)]
+    pub payer_sol: Box<InterfaceAccount<'info, TokenAccount>>,
     pub market: MarketAccounts<'info>,
-    #[account(mut, token::mint = WSOL_MINT, token::authority = config.params.treasury)]
-    pub treasury_sol: Box<InterfaceAccount<'info, TokenAccount>>,
-    #[account(mut, seeds = [STAKE_POOL_SEED], bump = stake_pool.bump)]
-    pub stake_pool: Box<Account<'info, StakePool>>,
-    #[account(mut, seeds = [STAKE_REWARDS_SEED], bump)]
-    pub stake_rewards: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub fees: FeeAccounts<'info>,
     pub token_program: Program<'info, Token>,
 }
 
-pub fn collect_protocol_fees(ctx: Context<CollectProtocolFees>) -> Result<()> {
+pub fn collect_protocol_fees(ctx: Context<CollectProtocolFees>, max_amount: u64) -> Result<()> {
     let accs = ctx.accounts;
-    let fees = std::mem::take(&mut accs.market.pool.protocol_fees);
-    let share = accs.config.params.staker_share_bps as u64;
-    let for_stakers = mul_div(fees, share, BPS_DENOMINATOR)?;
-    accs.stake_pool
-        .add_rewards(for_stakers, Clock::get()?.unix_timestamp)?;
-    accs.market.pay_sol(&accs.stake_rewards, for_stakers)?;
-    accs.market.pay_sol(&accs.treasury_sol, fees - for_stakers)
+    let amount = accs.market.pool.protocol_fees.min(max_amount);
+    require!(amount > 0, MoonSwapError::ZeroAmount);
+    accs.market.pool.protocol_fees -= amount;
+    accs.market.pay_sol(&accs.payer_sol, amount)?;
+    accs.fees
+        .collect(&accs.payer, amount, Clock::get()?.unix_timestamp)
 }

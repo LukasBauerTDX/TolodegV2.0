@@ -1,5 +1,4 @@
 import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import { PublicKey } from "@solana/web3.js";
 import { useEffect, useState } from "react";
 import { compact, display, editable, percent } from "../lib/format.ts";
 import { matchingDeposit, parseAmount, withSlippage } from "../lib/math.ts";
@@ -7,7 +6,6 @@ import {
   SOL,
   lpMintAddress,
   lpReserves,
-  poolAddress,
   type Pool,
   type Token,
 } from "../lib/moonswap.ts";
@@ -16,94 +14,15 @@ import { ActionButton, AmountField, Rows, StatusMessage } from "./ui.tsx";
 
 const SLIPPAGE = 100n;
 
-export function PoolsView({ exchange }: { exchange: Exchange }) {
-  const [selected, setSelected] = useState<string | null>(null);
-  const pool = exchange.pools.find((p) => p.address.toBase58() === selected);
-  if (pool) return <PoolDetail exchange={exchange} pool={pool} onBack={() => setSelected(null)} />;
-  return (
-    <>
-      <section className="card wide">
-        <h1>Pools</h1>
-        <p className="small">
-          Deposit a token together with SOL and earn a part of every trading fee. If the price moves
-          far from where you deposited, your share can be worth less than simply holding.
-        </p>
-        {exchange.pools.length === 0 && <p>No pools yet.</p>}
-        <ul className="pools">
-          {exchange.pools.map((p) => {
-            const token = exchange.tokenOf(p);
-            const [tokens, sol] = lpReserves(p);
-            return (
-              <li key={p.address.toBase58()}>
-                <button type="button" onClick={() => setSelected(p.address.toBase58())}>
-                  <strong>{token.symbol} / SOL</strong>
-                  <span>
-                    {compact(Number(tokens) / 10 ** token.decimals)} {token.symbol} ·{" "}
-                    {compact(Number(sol) / 1e9)} SOL
-                  </span>
-                  {p.state.refundsEnabled && <span className="badge">Fees back in MSW</span>}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-      <CreatePool exchange={exchange} onCreated={setSelected} />
-    </>
-  );
+/** Liquidity for MSW/SOL, the only market that does not run through Jupiter. */
+export function PoolView({ exchange }: { exchange: Exchange }) {
+  const { mswPool } = exchange;
+  if (!mswPool) return <p className="notice">The MSW/SOL pool has not been opened yet.</p>;
+  return <PoolDetail exchange={exchange} pool={mswPool} />;
 }
 
-function CreatePool(props: { exchange: Exchange; onCreated: (address: string) => void }) {
-  const { exchange, onCreated } = props;
-  const [text, setText] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
-  const { status, send, busy } = useSend(exchange.refresh);
-
-  const create = async () => {
-    setProblem(null);
-    let mint: PublicKey;
-    try {
-      mint = new PublicKey(text.trim());
-    } catch {
-      return setProblem("This is not a valid mint address.");
-    }
-    if (mint.equals(SOL.mint)) return setProblem("SOL is already the other side of every pool.");
-    const address = poolAddress(mint);
-    if (exchange.poolAt(address)) return onCreated(address.toBase58());
-    const [token] = await exchange.client.tokens([mint]);
-    if (!token) return setProblem("There is no token at this address.");
-    if (await send((user) => exchange.client.createPool(user, token)))
-      onCreated(address.toBase58());
-  };
-
-  return (
-    <section className="card wide">
-      <h2>Create a new market</h2>
-      <p className="small">
-        Any token can be listed against SOL. Fee refunds and margin trading are enabled per market
-        by the MoonSwap team.
-      </p>
-      <label className="text">
-        Mint address of the token
-        <input value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} />
-      </label>
-      <ActionButton disabled={!text.trim()} busy={busy} onClick={() => void create()}>
-        Create market
-      </ActionButton>
-      {problem && (
-        <p className="notice error" role="alert">
-          {problem}
-        </p>
-      )}
-      <StatusMessage status={status} />
-    </section>
-  );
-}
-
-function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void }) {
-  const { exchange, pool, onBack } = props;
-  const { client } = exchange;
-  const token = exchange.tokenOf(pool);
+function PoolDetail({ exchange, pool }: { exchange: Exchange; pool: Pool }) {
+  const { client, msw: token } = exchange;
   const [reserveToken, reserveSol] = lpReserves(pool);
   const isEmpty = reserveToken === 0n;
   const lp: Token = {
@@ -169,10 +88,13 @@ function PoolDetail(props: { exchange: Exchange; pool: Pool; onBack: () => void 
   return (
     <>
       <section className="card">
-        <button type="button" className="link" onClick={onBack}>
-          ← All pools
-        </button>
-        <h1>{token.symbol} / SOL</h1>
+        <h1>{token.symbol} / SOL pool</h1>
+        <p className="small">
+          Deposit MSW together with SOL and earn a part of the trading fees of this pool, which
+          holds {compact(Number(reserveToken) / 10 ** token.decimals)} MSW and{" "}
+          {compact(Number(reserveSol) / 1e9)} SOL. If the price moves far from where you deposited,
+          your share can be worth less than simply holding.
+        </p>
         {isEmpty && (
           <p className="small">The pool is empty: your first deposit sets the price.</p>
         )}
